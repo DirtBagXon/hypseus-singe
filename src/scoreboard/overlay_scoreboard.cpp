@@ -49,8 +49,8 @@ bool OverlayScoreboard::RepaintIfNeeded()
                                    decor("Credits", 142, 4, pSurface, rgb, true);
                                    decor("Player 1 ", 63, 4, pSurface, rgb, true);
                                    decor("Player 2 ", 210, 4, pSurface, rgb, true);
-                                   decor("Lives ", 24, 18, pSurface, rgb, true);
-                                   decor("Lives ", 270, 18, pSurface, rgb, true);
+                                   decor("Lives ", 24, 20, pSurface, rgb, true);
+                                   decor("Lives ", 270, 20, pSurface, rgb, true);
                                 }
 
 				// Update Player Scores
@@ -89,15 +89,18 @@ bool OverlayScoreboard::RepaintIfNeeded()
 void OverlayScoreboard::update_player_score (SDL_Surface *pSurface, int player, int start_digit, unsigned int values[], int num_digits)
 {
 	int x = start_digit * OVERLAY_LED_WIDTH;
+	int y = 0;
 
 	// Player1 position is static, and Player2 is NOT affected
 	// by different MPEG widths (640x480, 720x480) anymore.
 	if (video::use_legacy_font())
 	    x += (player == 0 ? 65 : 269);
 	else
+	{
 	    x += (player == 0 ? 8 : 266);
-
-	video::draw_overlay_leds(values, num_digits, x, 0);
+	    y = 1;
+	}
+	video::draw_overlay_leds(values, num_digits, x, y);
 }
 
 void OverlayScoreboard::update_player_lives (SDL_Surface *pSurface, int player, unsigned int lives)
@@ -110,7 +113,7 @@ void OverlayScoreboard::update_player_lives (SDL_Surface *pSurface, int player, 
 	else
 	    video::draw_overlay_leds(&lives, 1,
 		player == 0 ? 8 : 306,
-		OVERLAY_LED_HEIGHT);
+		OVERLAY_LED_HEIGHT + 2);
 }
 
 void OverlayScoreboard::update_credits(SDL_Surface *pSurface)

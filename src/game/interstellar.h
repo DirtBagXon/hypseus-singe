@@ -38,17 +38,17 @@ class interstellar : public game
 {
   public:
     interstellar();
-    void do_irq(unsigned int);                    // does an IRQ tick
-    void do_nmi();                                // does an NMI tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    Uint8 port_read(Uint16 port);                 // read from port
-    void port_write(Uint16 port, Uint8 value);    // write to a port
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void palette_calculate();
-    void repaint(); // function to repaint video
-    bool set_bank(Uint8, Uint8);
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    void do_nmi() override;                       // does an NMI tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    Uint8 port_read(Uint16 port) override;        // read from port
+    void port_write(Uint16, Uint8) override;      // write to a port
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
+    bool set_bank(Uint8, Uint8) override;
 
   private:
     bool m_cpu0_nmi_enable;

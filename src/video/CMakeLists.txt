@@ -3,6 +3,7 @@ set( LIB_SOURCES
     tms9128nl.cpp
     led.cpp
     palette.cpp
+    logo.cpp
     splash.cpp
 )
 
@@ -12,7 +13,9 @@ set( LIB_HEADERS
     tms9128nl.h
     video.h
     splash.h
+    logo.h
     icon.h
+    yuv.h
 )
 
 add_library( video ${LIB_SOURCES} ${LIB_HEADERS} )

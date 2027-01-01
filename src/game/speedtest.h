@@ -29,9 +29,9 @@ class speedtest : public game
 {
   public:
     speedtest();
-    void set_preset(int); // set up dip switches/rom names, etc with prepared
-                          // values
-    void start();
+    void set_preset(int) override; // set up dip switches/rom names, etc with prepared
+                                   // values
+    void start() override;
 
   private:
     char m_max_frame[6]; // max frame # to seek to for speed test

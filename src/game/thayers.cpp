@@ -38,9 +38,16 @@
 #include "../sound/ssi263.h"
 #include "../ldp-out/ldp.h"
 #include "../video/palette.h"
-#include "../video/video.h"
 #include "../cpu/cpu.h"
 #include "../cpu/generic_z80.h"
+
+namespace video
+{
+    extern void draw_subtitle(const char *, uint8_t, bool);
+    extern float get_fRotateDegrees();
+    extern SDL_Rect get_aux_rect();
+    extern bool get_aux_bezel();
+}
 
 thayers::thayers() : m_pScoreboard(NULL)
 {

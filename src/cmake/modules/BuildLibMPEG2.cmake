@@ -17,7 +17,7 @@ check_c_compiler_flag(
     HAVE_DEPRECATED_NON_PROTOTYPE
 )
 
-set( LIBMPEG2_CFLAGS "-std=gnu89" )
+set( LIBMPEG2_CFLAGS "-std=gnu89 -O3" )
 
 if( HAVE_DEPRECATED_NON_PROTOTYPE )
     string( APPEND LIBMPEG2_CFLAGS " -Wno-deprecated-non-prototype" )
@@ -26,7 +26,7 @@ endif()
 externalproject_add( libmpeg2
 	PREFIX ${CMAKE_CURRENT_BINARY_DIR}/3rdparty
 	URL ../../../src/3rdparty/libmpeg2/libmpeg2-master.tgz
-	URL_HASH SHA256=5cbf94a93995b485ffe0040bf3221264c2dfe836d316d24c33b58fe808d985b5
+	URL_HASH SHA256=142ff21d78dee0345ae53fa432ae98b93e7778866824bcc027e708a00ca34726
 
 	CONFIGURE_COMMAND
 		<SOURCE_DIR>/configure

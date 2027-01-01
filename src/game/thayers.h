@@ -46,24 +46,24 @@ class thayers : public game
     } KeyMapType;
 
     thayers();
-    bool init();
-    void shutdown();
-    void set_version(int);
-    void do_irq(unsigned int which);
-    void do_nmi(); // dummy function to generate timer IRQ
+    bool init() override;
+    void shutdown() override;
+    void set_version(int) override;
+    void do_irq(unsigned int which) override;
+    void do_nmi() override; // dummy function to generate timer IRQ
     void thayers_irq();
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    Uint8 port_read(Uint16 port);                 // read from port
-    void port_write(Uint16 port, Uint8 value);    // write to a port
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    Uint8 port_read(Uint16 port) override;        // read from port
+    void port_write(Uint16, Uint8) override;      // write to a port
     void process_keydown(SDL_Keycode);
     void process_keyup(SDL_Keycode);
-    void input_enable(Uint8, Sint8);              // for keyboard bezel
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
-    void palette_calculate();
-    void repaint();
-    void set_preset(int);
+    void input_enable(Uint8, Sint8) override;     // for keyboard bezel
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void palette_calculate() override;
+    void repaint() override;
+    void set_preset(int) override;
     void init_overlay_scoreboard();
     void write_scoreboard(Uint8, Uint8, int); // function to decode scoreboard
                                               // data
@@ -76,7 +76,7 @@ class thayers : public game
     unsigned char thayers_read_g_port(void);  // Read to G I/O port
     void thayers_write_so_bit(unsigned char); // Write to SO
     unsigned char thayers_read_si_bit(void);  // Read to SI
-    void OnMouseMotion(Uint16, Uint16, Sint16, Sint16, Sint8);
+    void OnMouseMotion(Uint16, Uint16, Sint16, Sint16, Sint8) override;
 
     // To turn off speech synthesis (only called from cmdline.cpp)
     void no_speech();

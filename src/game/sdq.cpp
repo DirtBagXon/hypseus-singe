@@ -20,7 +20,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
-// superd.cpp
+// sdq.cpp
 // by Mark Broadhead and Matt Ownby
 //
 
@@ -38,7 +38,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "superd.h"
+#include "sdq.h"
 #include <plog/Log.h>
 #include "../cpu/generic_z80.h"
 #include "../ldp-in/ldv1000.h"
@@ -48,14 +48,14 @@
 #include "../timer/timer.h"
 #include "../video/palette.h"
 
-#define SUPERDON_TRANSPARENT_COLOR 15
+#define SDQ_TRANSPARENT_COLOR 15
 
 /////////////////////////////////////////////////////////////////////
 
 #ifdef CPU_DEBUG
 
 // super don function/variable names for debugging
-struct addr_name superd_addr_names[] = {{"Start", 0x0000},
+struct addr_name sdq_addr_names[] =    {{"Start", 0x0000},
                                         {"SdqStart", 0x0210},
                                         {"MainGameLoop", 0x02A0},
                                         {"CheckExpectedJoystick", 0xF1E},
@@ -125,7 +125,7 @@ struct addr_name superd_addr_names[] = {{"Start", 0x0000},
 /////////////////////////////////////////////////////////////////////
 
 // we do not want to clear the IRQ when it gets enabled
-int superd_irq_callback(int irqline)
+int sdq_irq_callback(int irqline)
 {
     // get rid of warnings
     if (irqline) {
@@ -134,8 +134,8 @@ int superd_irq_callback(int irqline)
     return 0xff;
 }
 
-// superdon constructor
-superd::superd()
+// sdqon constructor
+sdq::sdq()
 {
     struct cpu::def cpu;
 
@@ -145,15 +145,15 @@ superd::superd()
     m_video_overlay[m_active_video_overlay] = NULL;
 
     m_disc_fps  = 29.97;
-    m_game_type = GAME_SUPERD;
+    m_game_type = GAME_SDQ;
 
-    m_video_overlay_width  = SUPERD_OVERLAY_W;
-    m_video_overlay_height = SUPERD_OVERLAY_H;
-    m_palette_color_count  = SUPERD_COLOR_COUNT;
+    m_video_overlay_width  = SDQ_OVERLAY_W;
+    m_video_overlay_height = SDQ_OVERLAY_H;
+    m_palette_color_count  = SDQ_COLOR_COUNT;
 
     cpu.type          = cpu::type::Z80;
-    cpu.hz            = SUPERD_CPU_HZ;
-    cpu.irq_period[0] = SUPERD_IRQ_PERIOD; // the IRQ is connected to the
+    cpu.hz            = SDQ_CPU_HZ;
+    cpu.irq_period[0] = SDQ_IRQ_PERIOD; // the IRQ is connected to the
                                            // LD-V1000 command strobe
     cpu.initial_pc        = 0;
     cpu.must_copy_context = false;
@@ -164,19 +164,19 @@ superd::superd()
     struct sound::chip soundchip;
 
     soundchip.type = sound::CHIP_SN76496; // Super Don uses the SN76496 sound chip
-    soundchip.hz   = SUPERD_CPU_HZ / 2; // the SN76496 uses half the rate that the
+    soundchip.hz   = SDQ_CPU_HZ / 2; // the SN76496 uses half the rate that the
                                         // cpu uses on Super Don
     m_soundchip_id = sound::add_chip(&soundchip);
 
 #ifdef CPU_DEBUG
-    addr_names = superd_addr_names;
+    addr_names = sdq_addr_names;
 #endif
     ldp_output_latch = 0xff;
 
 #ifdef USE_M80
-    m80_set_irq_callback(superd_irq_callback);
+    m80_set_irq_callback(sdq_irq_callback);
 #else
-    z80_set_irq_callback(superd_irq_callback);
+    z80_set_irq_callback(sdq_irq_callback);
 #endif
 
     ldv1000::enable_instant_seeking(); // enable instantaneous seeks because we
@@ -205,7 +205,7 @@ superd::superd()
     m_rom_list = roms;
 }
 
-// superdon (short scenes) constructor
+// sdqon (short scenes) constructor
 sdqshort::sdqshort()
 {
     m_shortgamename = "sdqshort";
@@ -225,7 +225,7 @@ sdqshort::sdqshort()
     m_rom_list = roms;
 }
 
-// superdon (short scenes alternate) constructor
+// sdqon (short scenes alternate) constructor
 sdqshortalt::sdqshortalt()
 {
     m_shortgamename = "sdqshortalt";
@@ -245,7 +245,7 @@ sdqshortalt::sdqshortalt()
     m_rom_list = roms;
 }
 
-bool superd::init()
+bool sdq::init()
 {
     cpu::init();
     //	g_ldp->set_skip_blanking(true);	// set blanking for skips
@@ -261,7 +261,7 @@ bool superd::init()
     return true;
 }
 
-void superd::do_irq(unsigned int which_irq)
+void sdq::do_irq(unsigned int which_irq)
 {
     if (which_irq == 0) {
         // NOTE: IRQ stuff moved to OnVblank routine
@@ -277,7 +277,7 @@ void superd::do_irq(unsigned int which_irq)
     }
 }
 
-void superd::cpu_mem_write(Uint16 Addr, Uint8 Value)
+void sdq::cpu_mem_write(Uint16 Addr, Uint8 Value)
 // Called whenever the Z80 emulator wants to write to memory
 {
     m_cpumem[Addr] = Value;
@@ -289,7 +289,7 @@ void superd::cpu_mem_write(Uint16 Addr, Uint8 Value)
     }
 }
 
-void superd::port_write(Uint16 Port, Uint8 Value)
+void sdq::port_write(Uint16 Port, Uint8 Value)
 // Called whenever the emulator wants to output to a port
 {
     static int snd_succeed_count = 0; // a cheat to make sure we only play the
@@ -388,11 +388,11 @@ void superd::port_write(Uint16 Port, Uint8 Value)
         }
         // bit 7 controls whether LD video is displayed
         if ((Value >> 7) & 0x01) {
-            //			palette::set_transparency(SUPERDON_TRANSPARENT_COLOR,
+            //			palette::set_transparency(SDQ_TRANSPARENT_COLOR,
             //true);
         } else {
             // NOTE : this gets blanked _after_ a skip command is issued
-            //			palette::set_transparency(SUPERDON_TRANSPARENT_COLOR,
+            //			palette::set_transparency(SDQ_TRANSPARENT_COLOR,
             //false);
         }
         break;
@@ -404,13 +404,13 @@ void superd::port_write(Uint16 Port, Uint8 Value)
         break;
 
     default:
-        LOGI << fmt("SUPERDON: Unsupported Port Output-> %x:%x (PC is %x)", Port,
+        LOGI << fmt("SDQ: Unsupported Port Output-> %x:%x (PC is %x)", Port,
                 Value, Z80_GET_PC);
         break;
     }
 }
 
-Uint8 superd::port_read(Uint16 Port)
+Uint8 sdq::port_read(Uint16 Port)
 // Called whenever the emulator wants to read from a port
 {
     unsigned char result = 0;
@@ -440,7 +440,7 @@ Uint8 superd::port_read(Uint16 Port)
         break;
 
     default:
-        LOGI << fmt("SUPERD: Unsupported Port Input-> %x (PC is %x)", Port, Z80_GET_PC);
+        LOGI << fmt("SDQ: Unsupported Port Input-> %x (PC is %x)", Port, Z80_GET_PC);
         break;
     }
 
@@ -448,7 +448,7 @@ Uint8 superd::port_read(Uint16 Port)
 }
 
 // used to set dip switch values
-bool superd::set_bank(unsigned char which_bank, unsigned char value)
+bool sdq::set_bank(unsigned char which_bank, unsigned char value)
 {
     bool result = true;
 
@@ -469,12 +469,12 @@ bool superd::set_bank(unsigned char which_bank, unsigned char value)
 }
 
 // calculates color palette
-void superd::palette_calculate()
+void sdq::palette_calculate()
 {
 
     SDL_Color temp_color;
     // Convert palette rom into a useable palette
-    for (int i = 0; i < SUPERD_COLOR_COUNT; i++) {
+    for (int i = 0; i < SDQ_COLOR_COUNT; i++) {
         Uint8 bit0, bit1, bit2;
 
         /* red component */
@@ -497,10 +497,10 @@ void superd::palette_calculate()
 
     palette::set_transparency(0, false); // color 0 is yellow, and is not
                                         // transparent
-    palette::set_transparency(SUPERDON_TRANSPARENT_COLOR, true);
+    palette::set_transparency(SDQ_TRANSPARENT_COLOR, true);
 }
 
-void superd::repaint()
+void sdq::repaint()
 {
     game::resize();
     for (int charx = 0; charx < 32; charx++) {
@@ -513,9 +513,9 @@ void superd::repaint()
                     Uint8 right_pixel = static_cast<Uint8>(
                         (character[m_cpumem[chary * 32 + charx + 0x5c00] * 32 + x + 4 * y] & 0x0f));
                     *((Uint8 *)m_video_overlay[m_active_video_overlay]->pixels +
-                      ((chary * 8 + y) * SUPERD_OVERLAY_W) + (charx * 8 + x * 2)) = left_pixel;
+                      ((chary * 8 + y) * SDQ_OVERLAY_W) + (charx * 8 + x * 2)) = left_pixel;
                     *((Uint8 *)m_video_overlay[m_active_video_overlay]->pixels +
-                      ((chary * 8 + y) * SUPERD_OVERLAY_W) +
+                      ((chary * 8 + y) * SDQ_OVERLAY_W) +
                       (charx * 8 + x * 2 + 1)) = right_pixel;
                 }
             }
@@ -524,7 +524,7 @@ void superd::repaint()
 }
 
 // this gets called when the user presses a key or moves the joystick
-void superd::input_enable(Uint8 move, Sint8 mouseID)
+void sdq::input_enable(Uint8 move, Sint8 mouseID)
 {
     switch (move) {
     case SWITCH_UP:
@@ -568,7 +568,7 @@ void superd::input_enable(Uint8 move, Sint8 mouseID)
 
 // this gets called when the user releases a key or moves the joystick back to
 // center position
-void superd::input_disable(Uint8 move, Sint8 mouseID)
+void sdq::input_disable(Uint8 move, Sint8 mouseID)
 {
     switch (move) {
     case SWITCH_UP:
@@ -610,7 +610,7 @@ void superd::input_disable(Uint8 move, Sint8 mouseID)
     }
 }
 
-void superd::OnVblank()
+void sdq::OnVblank()
 {
     ldv1000::report_vsync();
 
@@ -618,7 +618,7 @@ void superd::OnVblank()
     blit();
 }
 
-void superd::OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled)
+void sdq::OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled)
 {
     if (bIsEnabled) {
         // if the status strobe has become enabled, then read command from

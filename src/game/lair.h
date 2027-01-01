@@ -42,27 +42,27 @@ class lair : public game
 {
   public:
     lair();
-    bool init();
-    void shutdown();
-    void do_irq(unsigned int);
-    void do_nmi();
-    Uint8 cpu_mem_read(Uint16 addr);
-    void cpu_mem_write(Uint16 addr, Uint8 value);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void OnVblank();
-    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled);
-    void repaint();
+    bool init() override;
+    void shutdown() override;
+    void do_irq(unsigned int) override;
+    void do_nmi() override;
+    Uint8 cpu_mem_read(Uint16 addr) override;
+    void cpu_mem_write(Uint16 addr, Uint8 value) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void OnVblank() override;
+    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled) override;
+    void repaint() override;
     void init_overlay_scoreboard();
-    void palette_calculate();
-    void set_preset(int);
-    bool set_bank(unsigned char, unsigned char);
-    void set_version(int);
-    bool handle_cmdline_arg(const char *arg);
+    void palette_calculate() override;
+    void set_preset(int) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void set_version(int) override;
+    bool handle_cmdline_arg(const char *arg) override;
 
     // what follows are functions specific to this class
     Uint8 read_C010();
-    void patch_roms();
+    void patch_roms() override;
 
   protected:
     Uint8 m_soundchip_id;
@@ -94,7 +94,7 @@ class dle11 : public lair
 {
   public:
     dle11();
-    void patch_roms();
+    void patch_roms() override;
 };
 
 // dragon's lair enhanced roms v2.0
@@ -102,8 +102,8 @@ class dle2 : public lair
 {
   public:
     dle2();
-    void patch_roms();
-    void set_version(int);
+    void patch_roms() override;
+    void set_version(int) override;
 };
 
 // Space Ace rev A3
@@ -111,9 +111,9 @@ class ace : public lair
 {
   public:
     ace();
-    void set_version(int);
-    void patch_roms();
-    bool handle_cmdline_arg(const char *arg);
+    void set_version(int) override;
+    void patch_roms() override;
+    bool handle_cmdline_arg(const char *arg) override;
 };
 
 // Space Ace enhanced
@@ -122,7 +122,7 @@ class sae : public ace
 {
   public:
     sae();
-    void patch_roms();
+    void patch_roms() override;
 };
 
 // old DL revisions w/PR-7820 player
@@ -130,8 +130,8 @@ class lairalt : public lair
 {
   public:
     lairalt();
-    void set_preset(int);
-    void set_version(int);
+    void set_preset(int) override;
+    void set_version(int) override;
 };
 
 #endif

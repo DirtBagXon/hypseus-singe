@@ -56,18 +56,17 @@ ldp::ldp()
       m_bIsVLDP(false), blitting_allowed(true), skipping_supported(false),
       skip_instead_of_search(false), max_skippable_frames(0),
       m_last_try_frame(0), m_last_seeked_frame(0),
-      //	m_play_cycles(0),
-      m_play_time(0),
-      m_start_time(-1), // set to something invalid to force us to call pre_init
+      m_play_time(0), m_start_time(-1), // set invalid to force us to call pre_init
       m_status(LDP_STOPPED), search_latency(0), m_stop_on_quit(false),
       m_discvideo_width(640), m_discvideo_height(480),
       m_use_nonblocking_searching(true), m_dont_get_search_result(false),
       m_sram_continuous_update(false), m_noldp_timer(0), m_uCurrentFrame(0),
       m_uCurrentOffsetFrame(0), m_uElapsedMsSincePlay(0), m_uBlockedMsSincePlay(0),
-      m_bWaitingForVblankToPlay(false), m_iSkipOffsetSincePlay(0),
-      m_uMsFrameBoundary(0), m_uElapsedMsSinceStart(0), m_uVblankCount(0),
-      m_uVblankMiniCount(0), m_uMsVblankBoundary(0), m_uFramesToSkipPerFrame(0),
-      m_uFramesToStallPerFrame(0), m_uStallFrames(0), m_bPreInitCalled(false)
+      m_bWaitingForVblankToPlay(false), m_bExternalVblank(false),
+      m_iSkipOffsetSincePlay(0), m_uMsFrameBoundary(0), m_uElapsedMsSinceStart(0),
+      m_uVblankCount(0), m_uVblankMiniCount(0), m_uMsVblankBoundary(0),
+      m_uFramesToSkipPerFrame(0), m_uFramesToStallPerFrame(0), m_uStallFrames(0),
+      m_bPreInitCalled(false)
 {
     m_bug_log.clear(); // probably redundant, but what the heck..
 
@@ -331,6 +330,12 @@ int ldp::get_search_result()
         result = SEARCH_SUCCESS;
     }
     return result;
+}
+
+// default false
+bool ldp::get_external_vblank()
+{
+    return false;
 }
 
 // prepare to skip forward a certain # of frames and continue playing
@@ -693,6 +698,57 @@ void ldp::think_delay(unsigned int uMsDelay)
 // laserdisc games
 const unsigned int VBLANKS_PER_KILOSECOND = (unsigned int)((29.97 * 2) * 1000);
 
+void ldp::enable_external_vblank(bool enable)
+{
+    m_bExternalVblank = enable;
+}
+
+void ldp::external_vblank()
+{
+    if (!m_bExternalVblank) return;
+
+    // This is the field-clock equivalent of the vblank portion of
+    // pre_think().  It deliberately does NOT advance the millisecond clocks;
+    // those remain the responsibility of pre_think().  Its sole purpose is to
+    // make the field/frame phase follow the authoritative hardware clock.
+    ++m_uVblankCount;
+
+    if (!m_bWaitingForVblankToPlay) {
+        ++m_uVblankMiniCount;
+    }
+    else {
+        // Start counting fields from the first field of a new frame.
+        m_uVblankMiniCount = 0;
+        m_bWaitingForVblankToPlay = false;
+    }
+
+    // Firefox is a 29.97 fps disc with a 59.94 Hz field clock.
+    if (m_status == LDP_PLAYING) {
+        uint32_t uDiscFPKS = g_game->get_disc_fpks();
+
+        if ((uDiscFPKS << 1) == VBLANKS_PER_KILOSECOND) {
+            if (m_uVblankMiniCount > 1) {
+                increment_current_frame();
+                m_uVblankMiniCount = 0;
+            }
+        }
+        else if (m_uElapsedMsSincePlay >= m_uMsFrameBoundary) {
+            // Keep the existing elapsed-time fallback for non-standard disc
+            // rates.  Firefox takes the field-clock path above.
+            increment_current_frame();
+            m_uMsFrameBoundary =
+                (unsigned int)((((Uint64)(m_uCurrentOffsetFrame + 1)) * 1000000) / uDiscFPKS);
+        }
+    }
+
+    // Keep the VLDP timer state current at the exact hardware field boundary.
+    think();
+
+    // Match pre_think(): notify the game only after the frame number has been
+    // recalculated and the vblank state has been established.
+    g_game->OnVblank();
+}
+
 void ldp::pre_think()
 {
     // IMPORTANT : By definition, this function must be called every millisecond
@@ -713,8 +769,12 @@ void ldp::pre_think()
 
     ++m_uElapsedMsSinceStart;
 
-    // if it's time to increase the vblank count
-    if (m_uElapsedMsSinceStart >= m_uMsVblankBoundary) {
+    // If Firefox is using its cycle-exact CPU field clock, vblank is
+    // delivered by external_vblank() instead.  Keep pre_think() responsible
+    // for the millisecond elapsed-time clocks, but do not manufacture a
+    // second, independently-phased vblank stream here.
+    if (!m_bExternalVblank &&
+        m_uElapsedMsSinceStart >= m_uMsVblankBoundary) {
         ++m_uVblankCount;
 
         // compute the next boundary
@@ -1034,6 +1094,17 @@ bool ldp::switch_altaudio(const char* suffix)
     return false;
 }
 
+bool ldp::framefile_restart(const char *filename)
+{
+    if (m_bVerbose) { LOGD << "Restart with framefile command received (ignored)"; }
+    return false;
+}
+
+const char *ldp::get_framefile() const
+{
+    return nullptr;
+}
+
 // asks LDP to take a screenshot if that's possible
 // it's only possible with VLDP as of this time
 void ldp::request_screenshot()
@@ -1099,9 +1170,15 @@ void ldp::setVerbose(bool thisBol) { m_bVerbose = thisBol; }
 
 //////////////////
 
-bool fast_noldp::nonblocking_search(char *new_frame) { return (true); }
+bool fast_noldp::nonblocking_search(char *new_frame)
+{
+    return (true);
+}
 
-int fast_noldp::get_search_result() { return SEARCH_SUCCESS; }
+int fast_noldp::get_search_result()
+{
+    return SEARCH_SUCCESS;
+}
 
 bool fast_noldp::skip_forward(Uint32 frames_to_skip, Uint32 target_frame)
 {

@@ -1,12 +1,13 @@
 #ifndef SINGE_INTERFACE_H
 #define SINGE_INTERFACE_H
 
-// increase this number every time you change something in this file!!!
-#define SINGE_INTERFACE_API_VERSION 30
-
 #define SINGE_OVERLAY_STANDARD_W  320
 #define SINGE_OVERLAY_STANDARD_H  240
 #define SINGE_OVERLAY_NONSQUARE_W 360
+
+#define SINGE_WINDOW_MIN 480
+#define SINGE_WINDOW_MAX 8192
+
 
 enum {
     SINGE_OVERLAY_FULL = 1,
@@ -28,9 +29,6 @@ struct singe_in_info
 	void (*set_quitflag)();
 	void (*cfm_block_quit)(void *, bool);
 
-	// print a line to the debug console, and the log file (and to stdout on some platforms)
-	void (*printline)(const char *, ...);
-	
 	// notifies hypseus of the last error that singe got (so hypseus can display it)
 	void (*set_last_error)(const char *);
 
@@ -67,6 +65,9 @@ struct singe_in_info
 	void (*pre_step_forward)();
 	void (*pre_step_backward)();
 
+	const char *(*get_framefile)();
+	bool (*framefile_restart)(const char *);
+
 	double (*cfm_get_xratio)(void *);
 	double (*cfm_get_yratio)(void *);
 	double (*cfm_get_fvalue)(void *);
@@ -97,9 +98,10 @@ struct singe_in_info
 	void (*set_ldp_verbose)(bool);	
 
 	int  (*cfm_get_number_of_mice)(void *);
-	void (*cfm_joymouse_enable)(void *, bool);
 
 	bool (*get_es_path)();
+
+	int (*select_altgame)(void*, const char**, int);
 
 	// VARIABLES:
 	

@@ -1,61 +1,50 @@
 /*
- * ____ DAPHNE COPYRIGHT NOTICE ____
+ * Philips 22VP931 high-level command adapter for Hypseus.
  *
- * Copyright (C) 2001-2005 Mark Broadhead
+ * Firefox-specific implementation.
  *
- * This file is part of DAPHNE, a laserdisc arcade game emulator
+ * The important distinction here is between a real 22VP931 frame-follow
+ * operation and a destructive VLDP search. Firefox may issue Fxxxxx commands
+ * while the player is already running. We therefore:
  *
- * DAPHNE is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
+ *   1. let normal playback absorb small frame-follow differences;
+ *   2. use VLDP's skip path for modest corrections while staying in PLAYING;
+ *   3. use pre_search() only for genuine discontinuities;
+ *   4. keep only the newest discontinuity while a search is in flight.
  *
- * DAPHNE is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
+ * This keeps the existing firefox.cpp transport interface unchanged.
  *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ * Copyright (C) 2001-2005 Mark Broadhead 2026 DirtBagXon
+ * Distributed under the GNU GPL, version 3 or later.
  */
-
-// VP931.H
-
 #ifndef VP931_H
 #define VP931_H
 
 namespace vp931
 {
+void set_data_ready_callback(void (*callback)(bool));
+
 unsigned char read();
 void write(unsigned char u8Value);
 
-// DAV is active low
 bool is_dav_active();
-
-// DAK is active high
 bool is_dak_active();
-
-// OPRT is apparently always high, but I don't know if it is considered active
-// high or not
-// For now I will assume it is active high
 bool is_oprt_active();
 
-// active low
 void change_write_line(bool bActive);
-
-// active low
 void change_read_line(bool bActive);
-
-// active low
 void change_reset_line(bool bActive);
 
-// should be called by game driver for every vsync
+/*
+ * Called once per laserdisc field/status IRQ phase.
+ *
+ * This is both the VP931 status/VBI update point and the place where
+ * completion of a nonblocking VLDP search is consumed.
+ */
 void report_vsync();
 
 void reset();
 
-// CPU event callback, used internally
-void event_callback(void *dontCare);
-}
+} // namespace vp931
+
 #endif

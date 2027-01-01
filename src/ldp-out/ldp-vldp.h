@@ -52,42 +52,49 @@ class ldp_vldp : public ldp
   public:
     ldp_vldp();
     ~ldp_vldp();
-    bool init_player();
-    void shutdown_player();
+    bool init_player() override;
+    void shutdown_player() override;
 
     // NOTE : open_and_block prepands m_mpeg_path to the filename
     bool open_and_block(const string &strFilename);
     bool precache_and_block(const string &strFilename);
     bool wait_for_status(unsigned int uStatus, const string &strFilename);
-    bool nonblocking_search(char *);
-    int get_search_result();
-    unsigned int play();
-    bool skip_forward(Uint32 frames_to_skip, Uint32 target_frame);
-    void pause();
-    bool change_speed(unsigned int uNumerator, unsigned int uDenominator);
-    void think();
+    bool nonblocking_search(char *) override;
+    int get_search_result() override;
+    unsigned int play() override;
+    bool skip_forward(Uint32 frames_to_skip, Uint32 target_frame) override;
+    void pause() override;
+    bool change_speed(unsigned int uNumerator, unsigned int uDenominator) override;
+    void think() override;
 #ifdef DEBUG
     uint32_t get_current_frame(); // enable for accuracy testing only
 #endif
-    void request_screenshot();
-    void set_search_blanking(bool);
-    void set_skip_blanking(bool);
-    void set_seek_frames_per_ms(double value);
-    void set_min_seek_delay(unsigned int);
+    void request_screenshot() override;
+    void set_search_blanking(bool) override;
+    void set_skip_blanking(bool) override;
+    void set_seek_frames_per_ms(double value) override;
+    void set_min_seek_delay(unsigned int) override;
     void set_framefile(const char *filename);
+
+    // Restart VLDP with a different framefile.
+    bool framefile_restart(const char *filename) override;
+    const char *get_framefile() const override;
+
     void set_altaudio(const char *audio_suffix);
 
     void test_helper(unsigned uIterations);
+
+    bool get_external_vblank() override;
 
     // runs through a bunch of tests and returns results in 'lstrPassed' and
     // 'lstrFailed'
     void run_tests(list<string> &lstrPassed, list<string> &lstrFailed);
 
-    bool handle_cmdline_arg(const char *arg);
-    bool lock_overlay(Uint32);
-    bool unlock_overlay(Uint32);
+    bool handle_cmdline_arg(const char *arg) override;
+    bool lock_overlay(Uint32) override;
+    bool unlock_overlay(Uint32) override;
 
-    unsigned int get_min_seek_delay();
+    unsigned int get_min_seek_delay() override;
 
     // parses framefile (contained in pszInBuf) and returns the
     // absolute/relative path to the mpegs in 'sMpegPath',
@@ -152,6 +159,7 @@ class ldp_vldp : public ldp
                                      // millisecond (0 = no limit)
     unsigned int m_min_seek_delay;   // min # of milliseconds to force seek to
                                      // last
+    bool m_external_vblank;
     bool m_testing;   // should we do a few simple tests to make sure VLDP is
                       // functioning robustly?
     bool m_bPreCache; // should we precache all video?
@@ -160,6 +168,8 @@ class ldp_vldp : public ldp
 
     unsigned int m_uSoundChipID; // so we can delete the soundchip once we're
                                  // finished
+    bool m_bSoundChipRegistered; // chipid can be 0, so use a bool to check
+                                 // if we registered a chip for restarts
 
     // holds a record of all precached files (and their associated indices)
     map<string, unsigned int> m_mPreCachedFiles;
@@ -168,11 +178,11 @@ class ldp_vldp : public ldp
 
     // stuff inside ldp-vldp-audio.cpp
   public:
-    void enable_audio1();
-    void enable_audio2();
-    void disable_audio1();
-    void disable_audio2();
-    bool switch_altaudio(const char *);
+    void enable_audio1() override;
+    void enable_audio2() override;
+    void disable_audio1() override;
+    void disable_audio2() override;
+    bool switch_altaudio(const char *) override;
 
   private:
     void set_audiocopy_callback();

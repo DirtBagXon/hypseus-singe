@@ -165,9 +165,9 @@ This argument enables *absolute* (``EV_ABS``) mouse input event codes.
 
 ## Singe joystick [mouse] support
 
-Singe automatically interprets **joystick axis** change, on joystick _#0_, as basic digital mouse input.
+Singe automatically interprets **analog control**, on joystick _#0_, axis _0_ and _1_ as mouse input.
 
-Adjust sensitivity via `-js_range <1-20>` in game arguments, or disable with `-nojoymouse`
+Basic digital inputs are no longer supported. They never offered any real support as a mouse device.
 
 #### Game Controllers
 
@@ -199,7 +199,7 @@ project would not be possible.
 ## License
 
 **Hypseus Singe**, Being Retro Orientated This Humble Emulator Regenerates  
-Copyright (C) 2021-2026  [DirtBagXon][owner]
+Copyright (C) 2021-2027  [DirtBagXon][owner]
 
 **Hypseus**, Multiple Arcade Laserdisc Emulator  
 Copyright (C) 2016  [Jeffrey Clark][JAC]

@@ -29,14 +29,14 @@ class seektest : public game
 {
   public:
     seektest();
-    void start();
+    void start() override;
     void go(Uint32 target_frame);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void set_preset(int);
-    bool handle_cmdline_arg(const char *arg);
-    void palette_calculate();
-    void repaint();
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void set_preset(int) override;
+    bool handle_cmdline_arg(const char *arg) override;
+    void palette_calculate() override;
+    void repaint() override;
 
   private:
     Uint16 m_early1, m_early2; // two early frames we can alternate between

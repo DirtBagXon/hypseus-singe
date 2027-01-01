@@ -32,16 +32,16 @@ class starrider : public game
 {
   public:
     starrider();
-    void do_nmi();                                // does an NMI tick
-    void do_irq(unsigned int);                    // does an IRQ tick
-    void do_firq();                               // does a FIRQ tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
-    void palette_calculate();
-    void repaint(); // function to repaint video
+    void do_nmi() override;                       // does an NMI tick
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    void do_firq() override;                      // does a FIRQ tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
 
   private:
     int current_bank;

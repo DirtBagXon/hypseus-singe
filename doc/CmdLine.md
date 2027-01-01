@@ -12,47 +12,52 @@ The game type and framefile argument are required.
 Refer also to **bezel arguments** [here](Bezels.md)
 
 ## Game Types
-| Game Type    | Description                   |
-|--------------|-------------------------------|
-| ace, ace_a, ace_a2 | Space Ace NTSC            |
-| ace91, ace91_euro | Space Ace '91              |
-| aceeuro       | Space Ace PAL               |
-| astron, astronp | Astron Belt                 |
-| badlands, badlandp | Badlands                  |
-| bega, begar1   | Bega's Battle               |
-| blazer        | Star Blazer                 |
-| cliff, cliffalt, cliffalt2, cliff_ox | Cliff Hanger         |
-| cobra, cobraab, cobraconv, cobram3 | Cobra Command |
-| dle11         | Dragon's Lair Enhancement v1.1 |
-| dle21         | Dragon's Lair Enhancement v2.1 |
-| esh, eshalt, eshalt2, eshfix7, eshfix7alt, eshfix7alt2 | Esh's Aurunmilla       |
-| galaxy, galaxyp | Galaxy Ranger              |
-| gpworld       | GP World                    |
-| gtg           | Goal to Go                  |
-| interstellar  | Interstellar                |
+| Game Type    | Description                                                        |
+|--------------|--------------------------------------------------------------------|
+| ace, ace_a, ace_a2 | Space Ace NTSC                                               |
+| ace91, ace91_euro | Space Ace '91                                                 |
+| aceeuro       | Space Ace PAL                                                     |
+| astron, astronp | Astron Belt                                                     |
+| badlands, badlandp | Badlands                                                     |
+| bega, begar1  | Bega's Battle                                                     |
+| blazer        | Star Blazer                                                       |
+| cliff, cliffalt, cliffalt2, cliff_ox | Cliff Hanger                               |
+| cobra, cobraab, cobraconv, cobram3 | Cobra Command                                |
+| dle11         | Dragon's Lair Enhancement v1.1                                    |
+| dle21         | Dragon's Lair Enhancement v2.1                                    |
+| esh, eshalt, eshalt2, eshfix7, eshfix7alt, eshfix7alt2 | Esh's Aurunmilla         |
+| firefox, firefoxa | Firefox                                                       |
+| galaxy, galaxyp | Galaxy Ranger                                                   |
+| gpworld       | GP World                                                          |
+| gtg           | Goal to Go                                                        |
+| interstellar  | Interstellar                                                      |
 | lair, lair_f, lair_e, lair_d, lair_c, lair_b, lair_a, lair_x | Dragon's Lair NTSC |
-| lair_n1       | Dragon's Lair NTSC (prototype) |
-| laireuro, lair_d2 | Dragon's Lair PAL         |
-| lair_ita      | Dragon's Lair PAL (Italian) |
-| lair2, lair2_* | Dragon's Lair 2             |
-| mach3         | M.A.C.H. 3                  |
-| roadblaster   | Road Blaster                |
-| sae           | Space Ace Enhancement       |
-| sdq, sdq*     | Super Don Quix-ote          |
-| singe         | Run a Singe LUA game        |
-| tq, tq*       | Thayer's Quest              |
-| uvt           | Us vs Them                  |
+| lair_n1       | Dragon's Lair NTSC (prototype)                                    |
+| laireuro, lair_d2 | Dragon's Lair PAL                                             |
+| lair_ita      | Dragon's Lair PAL (Italian)                                       |
+| lair2         | Dragon's Lair 2                                                   |
+| lair2e        | Dragon's Lair 2 Enhanced (Merlin)                                 |
+| mach3         | M.A.C.H. 3                                                        |
+| roadblaster   | Road Blaster                                                      |
+| sae           | Space Ace Enhancement                                             |
+| sdq, sdqshort, sdqshortalt | Super Don Quix-ote                                   |
+| superdon      | Super Don Quix-ote (Merlin)                                       |
+| singe         | Run a Singe LUA game                                              |
+| tq, tq_alt, tq_swear       | Thayer's Quest                                       |
+| uvt           | Us vs Them                                                        |
 
 ## Laserdisc Player Types
-| Laserdisc Type | Description                  |
+| Laserdisc Type | Description                 |
 |---------------|------------------------------|
 | vldp          | Virtual LaserDisc Player     |
+| noldp         | No Laserdisc media required  |
 
 ## Game Options
 | Option                           | Description                                           |
 |----------------------------------|-------------------------------------------------------|
 | -altaudio \<suffix string>       | Specifies a suffix to be added to the audio filenames that Hypseus would normally try to use. The purpose is so you can use alternate audio for games. |
 | -alwaysontop                     | Enable SDL WINDOW_ALWAYS_ON_TOP for main game window. |
+| -axis-sensitivity \<1 to 5>      | Adjust the sensitivity of the analog axis on a Joystick or Game Controller. |
 | -bank \<which bank> \<base2 value> | Used to modify dip switch settings. The 'which bank' argument specifies which dip switch bank to modify, where 0 is the first bank. The 'base2 value' argument is in 8-bit binary form that is composed of 1's and 0's, where the right-most bit corresponds to the first dip switch. For example, if you wanted to enable dip switch 0 in bank 0, but disable switches 1-7, then you'd do "-bank 0 00000001". |
 | -bezel \<bezel.png>              | Specify a png bezel in 'bezels' sub-folder             |
 | -blank_blue                      | VLDP blank using YUV#1DEB6B                            |
@@ -122,7 +127,8 @@ Refer also to **bezel arguments** [here](Bezels.md)
 | -texturetarget                   | Enable SDL_TEXTUREACCESS_TARGET              |
 | -tiphat                          | Invert joystick SDL_HAT_UP and SDL_HAT_DOWN. |
 | -trigger-threshold <90 to 99.9>  | Alter the threshold value for Game Controller trigger buttons. [Default: 99.5]%         |
-| -usbscoreboard \<args>           | Enable USB serial support for scoreboard. Arguments: *(i)mplementation, (p)ort, (b)aud* |
+| -usbaux \<args>                  | Enable USB serial support for auxiliary hardware events under microcontroller control. Arguments: *(i)mplementation, (p)ort, (b)aud* - _(Badlands 'SHOOT' lamp is supported)_ |
+| -usbscoreboard \<args>           | Enable USB serial support for scoreboard. Arguments: *(i)mplementation, (p)ort, (b)aud* - _(Dragon's Lair, Space Ace and Thayer's Quest oriented)_ |
 | -usbserial_rts_on                | Enable RTS on USB serial port setup [Default: off]                                      |
 | -use_annunciator                 | Use this when using a real Space Ace scoreboard with the annunciator board attached. *Space Ace only.* |
 | -useoverlaysb \<overlay number>  | Enables a graphical scoreboard for Dragon's Lair, Space Ace, or Thayer's Quest. The 'overlay number' is the style of scoreboard. Currently the two choices for the 'overlay number' are 1 and 2. |
@@ -141,9 +147,7 @@ Refer also to **bezel arguments** [here](Bezels.md)
 | -8bit_overlay                    | Restore original 8bit overlays.                                                                                             |
 | -border \<1-10> \<color>         | Enable a Sinden style border for Gun Games. Color: *(w)hite, (r)ed, (g)reen, (b)lue or (x*)                                 |
 | -fullalpha                       | Observe the full RGBA alpha channel value in overlay sprite bltting.                                                        |
-| -js_range \<1-20>                | Adjust joystick-mouse sensitivity: *[default:5]*                                                                            |
 | -nocrosshair                     | Request the game does not display crosshairs.                                                                               |
-| -nojoymouse                      | Disable the joysticks ability to control mouse input.                                                                       |
 | -script                          | Defines the location of the Singe LUA script. **Required** for LUA games.                                                   |
 | -usealt                          | In multigame zipped ROM's. Provide the alternate startup _.singe_ filename within the zip.<br>`-altscript` is an alias.     |
 | -xratio \<float>                 | Pass a float value to help adjust the in-game mouse co-ordinates on the horizontal scale.<br>_1.33_ adjusts _16:9_ to _4:3_ |

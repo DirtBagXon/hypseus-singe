@@ -28,8 +28,8 @@ class ffr : public game
 {
   public:
     ffr();
-    void start();
-    void set_preset(int iPreset);
+    void start() override;
+    void set_preset(int iPreset) override;
 
   private:
     void think();

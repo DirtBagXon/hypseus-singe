@@ -1,6 +1,7 @@
 set( LIB_SOURCES
     hw_scoreboard.cpp
     usb_scoreboard.cpp
+    usb_aux.cpp
     bezel_scoreboard.cpp
     img_scoreboard.cpp
     null_scoreboard.cpp
@@ -14,6 +15,7 @@ set( LIB_HEADERS
     hw_scoreboard.h
     usb_util.h
     usb_scoreboard.h
+    usb_aux.h
     bezel_scoreboard.h
     img_scoreboard.h
     null_scoreboard.h

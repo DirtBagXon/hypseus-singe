@@ -160,6 +160,15 @@ class ldp
     // get_current_frame to know when to call this function!!!
     void pre_think();
 
+    // Enable/disable an externally driven vblank clock.  Firefox uses its
+    // cycle-exact 59.94 Hz CPU IRQ sequence as the authoritative field clock.
+    void enable_external_vblank(bool enable);
+
+    // Deliver one vblank from an external hardware timing source.
+    // This advances the field/frame state without using the 1 ms pre_think()
+    // vblank timer.
+    void external_vblank();
+
     // pre_think() calls think() for ldp-specific stuff
     virtual void think();
 
@@ -210,6 +219,10 @@ class ldp
     virtual void set_seek_frames_per_ms(double value);
     virtual void set_min_seek_delay(unsigned int value);
     virtual unsigned int get_min_seek_delay();
+    virtual bool get_external_vblank();
+
+    virtual bool framefile_restart(const char*);
+    virtual const char *get_framefile() const;
 
     // END LDP-SPECIFIC SECTION
 
@@ -330,6 +343,10 @@ class ldp
     // if this is true, we won't increment m_uElapsedMsSincePlay until we get a
     // vblank
     bool m_bWaitingForVblankToPlay;
+
+    // When true, vblank events are supplied by the game/CPU timing source
+    // instead of the legacy millisecond-quantized VLDP timer.
+    bool m_bExternalVblank;
 
     // the total offset of all frames we've skipped since play
     // (for example if I skipped +5 and then -10, this number would be -5)

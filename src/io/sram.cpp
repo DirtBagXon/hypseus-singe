@@ -35,18 +35,18 @@
 int sram_load(const char *filename, unsigned char *mem, unsigned int size)
 {
     string s;
-    gzFile loadfile = NULL;
+    gzFile loadedfile = NULL;
     int result      = 0;
 
     // Use homedir to locate the correct place for saveram
     string sramFile = g_homedir.get_ramfile(filename);
 
-    loadfile = gzopen(sramFile.c_str(), "rb"); // open compressed file
+    loadedfile = gzopen(sramFile.c_str(), "rb"); // open compressed file
 
     // if loading the file succeeded
-    if (loadfile) {
+    if (loadedfile) {
         // read compressed data
-        if (gzread(loadfile, (voidp)mem, size) == (int)size) {
+        if (gzread(loadedfile, (voidp)mem, size) == (int)size) {
             s = "Loaded " + numstr::ToStr(size) + " bytes from " + sramFile;
             LOGI << fmt(s.c_str());
             result = 1;
@@ -54,7 +54,7 @@ int sram_load(const char *filename, unsigned char *mem, unsigned int size)
             s = "Error loading from " + sramFile;
             LOGE << fmt(s.c_str());
         }
-        gzclose(loadfile);
+        gzclose(loadedfile);
     }
 
     // if loading the file failed

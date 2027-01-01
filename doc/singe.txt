@@ -5,6 +5,10 @@ ratioGetY,              sep_get_yratio             (return float)
 getFValue,              sep_get_fvalue             (return double)
 takeScreenshot,         sep_screenshot
 
+auxSend,                sep_aux_send               (string, data) send usbaux output EVENT data
+auxSetOutput,           sep_aux_set_output         (string, bool) set usb aux OUTPUT state
+auxIsConnected,         sep_aux_is_connected       (return bool) Ensure usbaux is connected
+
 controllerIsValid,      sep_controller_valid       (ctrl) -- Controller [id] (return bool)
 controllerDoRumble,     sep_controller_rumble      (ctrl, strength, duration) -- Values:[1-4]
 controllerGetButton     sep_controller_button      (ctrl, button, bool[framework adjust])
@@ -12,7 +16,7 @@ controllerGetPadding,   sep_controller_getwad      (return padding int)
 controllerHowMany,      sep_controller_attached    (return number of attached)
 controllerSetPadding,   sep_controller_setwad      (bool) -- Controller mouse index padding (+100)
 
-joyMouseEnable,         sep_joymouse_enable        (bool) -- Enable/Disable JoyMouse input
+joyMouseDisable,        sep_joymouse_disable       (bool) -- Enable/Disable JoyMouse input
 keyboardCatchQuit,      sep_keyboard_block_quit    (bool) -- KEY_QUIT/SWITCH_QUIT
 getUserString,          sep_get_idstring           (return user string)
 rewriteStatus,          sep_lua_rewrite            (return bool) -- (-espath enabled)
@@ -38,8 +42,12 @@ scoreBezelScore,        sep_bezel_player_score     (player, score)
 scoreBezelLives,        sep_bezel_player_lives     (player, lives)
 scoreBezelGetState,     sep_bezel_is_enabled       (return bool)
 
+setScanlines,           sep_set_scanlines)         (bool)
+setFullscreen,          sep_set_fullscreen)        (bool)
+
 setOverlaySpriteBlend,  sep_set_overlayblend       (bool)
 setOverlayFullAlpha,    sep_set_overlayfullalpha   (void)
+setOverlayMeld,         sep_set_overlayfuse        (void) Fuse Blend and Alpha
 setOverlayLinearScale,  sep_set_overlayscalemode   (bool) - Enable Bilinear overlay scaling
 setOverlayOpacity,      sep_set_overlayopacity     (0 - 255)
 setOverlayOnTop,        sep_set_overlayontop       (bool) -- (returns bool, hash) Overlay over Bezels
@@ -56,10 +64,10 @@ spriteDrawRotatedFrame, sep_sprite_animate_rotated (x, y, [scale], [scaley], spr
 spriteDrawGrid,         sep_sprite_grid            (x, y, spr, sx, sy, sw, sh) - Rect
 spriteFrameHeight,      sep_sprite_height          (spr)
 spriteFrameWidth,       sep_frame_width            (spr)
+spriteFlip,             sep_sprite_flip            ([0-3], spr) -- See SDL3 SDL_FlipMode
 spriteGetFrames,        sep_sprite_frames          (spr) -- (0 = no animation)
 spriteLoadFrames,       sep_sprite_loadframes      (no of frames, png) -- Sprite Sheets
 spriteLoadData,         sep_sprite_loadata         (spr data)
-spriteResetColorKey,    sep_sprite_color_rekey     (bool, spr) -- Following GFX operations
 spriteRotateFrame,      sep_sprite_rotateframe     (rotation, frame, spr)
 drawTransparent,        sep_draw_transparent       (bool) -- Transparent Keying
 
@@ -81,11 +89,16 @@ srtClear,               sep_subtitle_clear          (void)
 srtEnable,              sep_subtitle_enable         (bool)
 srtPosition,            sep_subtitle_position       (1 - 95)
 
+hypseusSetNoLDP         sep_set_noldp              (bool)
+noldpSetSize            sep_set_noldpsize          (width, height)
+noldpSetFPS             sep_set_disc_fps           (Game FPS)
+
 vldpFlash               sep_mpeg_set_flash         (void) -- produces white frame
 vldpGetRotate,          sep_mpeg_get_rotate        (return float) -- (-rotate value)
 vldpSetRotate,          sep_mpeg_set_rotate        (degree)
 vldpGetScale,           sep_mpeg_get_scale         (return int) -- (-scalefactor value)
 vldpSetScale,           sep_mpeg_set_scale         (scale) - return bool on update
+vldpSetShift,           sep_mpeg_set_shift         (x%, y%)
 vldpFocusArea,          sep_mpeg_focus_area        (x, y, w, h) -- Rect
 vldpGetYUVPixel,        sep_mpeg_get_rawpixel      (return Y, U, V)
 vldpResetFocus,         sep_mpeg_reset_focus       (void)

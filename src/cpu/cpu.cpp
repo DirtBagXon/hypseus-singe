@@ -72,6 +72,27 @@ unsigned int g_uInterleavePerMs = 1; // number of times the cpus switch in 1 ms
 // So that OpenGL mode knows when to drop frames to get back up to speed (vsync-enabled only)
 unsigned int g_uCPUMsBehind = 0;
 
+/*
+ * Cycle-domain periodic timing is opt-in per CPU.  The default remains the
+ * historical millisecond scheduler so existing games retain their original
+ * interrupt timing.  Firefox can opt into this path because its periodic
+ * hardware clocks need sub-millisecond precision.
+ */
+static Uint64 periodic_deadline_cycles(const struct def *cpu, unsigned int period_us,
+                                       unsigned int tick_count)
+{
+    const Uint64 tick = static_cast<Uint64>(tick_count) + 1;
+    const Uint64 numerator = tick * static_cast<Uint64>(period_us) * cpu->hz;
+    return (numerator + 999999ULL) / 1000000ULL;
+}
+
+static inline bool periodic_event_due_cycles(const struct def *cpu, Uint64 elapsed_cycles,
+				unsigned int period_us, unsigned int tick_count)
+{
+    return period_us && elapsed_cycles >=
+        periodic_deadline_cycles(cpu, period_us, tick_count);
+}
+
 // Uncomment this if you want to test the CPUs to make sure they are running at the proper speed
 //#define CPU_DIAG 1
 
@@ -174,6 +195,7 @@ void add (struct def *candidate)
 		cur->setcontext_callback = NULL;
 		cur->getpc_callback = mc6809_GetPC;
 		cur->setpc_callback = NULL;
+		cur->elapsedcycles_callback = mc6809_elapsedcycles;
 		cur->reset_callback = m6809_reset;
 		cur->ascii_info_callback = mc6809_info;
 		break;
@@ -409,10 +431,11 @@ void execute()
 
 				nmi_asserted = false;
 
-				// NOTE: if g_uInterleavePerMs is 1, then this calculation is the same as
-				//  (g_expected_elapsed_ms * cpu->hz) / 1000
-				Uint64 u64ExpectedCycles = (( ((Uint64) (g_expected_elapsed_ms - 1)) * cpu->hz) / 1000) +
-					(cpu->uCyclesPerInterleave * uInterleaveCount);
+				// Higher float to integer precision.
+				Uint64 u64ExpectedCycles =
+					(((Uint64) (g_expected_elapsed_ms - 1)) * cpu->hz) / 1000 +
+					((Uint64) uInterleaveCount * cpu->hz) /
+					(static_cast<Uint64>(g_uInterleavePerMs) * 1000);
 
 				if (u64ExpectedCycles > cpu->total_cycles_executed)
 				{
@@ -497,7 +520,19 @@ void execute()
 				// if NMI's are enabled
 				if (cpu->uNMIMicroPeriod)
 				{
-					if (g_expected_elapsed_ms > cpu->uNMITickBoundaryMs)
+					if (cpu->timing_mode == interupt_timer::CPU_TIMING_CYCLE_EXACT)
+					{
+						if (periodic_event_due_cycles(cpu, cpu->total_cycles_executed,
+								cpu->uNMIMicroPeriod, cpu->uNMITickCount))
+						{
+							++cpu->pending_nmi_count;
+							++cpu->uNMITickCount;
+#ifdef CPU_DIAG
+							++cd_nmi_count[cpu->id];
+#endif
+						}
+					}
+					else if (g_expected_elapsed_ms > cpu->uNMITickBoundaryMs)
 					{
 						++cpu->pending_nmi_count;
 						++cpu->uNMITickCount;
@@ -526,7 +561,19 @@ void execute()
 					if (cpu->uIRQMicroPeriod[i])
 					{
 						// if it's time to do an IRQ
-						if (g_expected_elapsed_ms > cpu->uIRQTickBoundaryMs[i])
+						if (cpu->timing_mode == interupt_timer::CPU_TIMING_CYCLE_EXACT)
+						{
+							if (periodic_event_due_cycles(cpu, cpu->total_cycles_executed,
+									 cpu->uIRQMicroPeriod[i], cpu->uIRQTickCount[i]))
+							{
+								++cpu->pending_irq_count[i];
+								++cpu->uIRQTickCount[i];
+#ifdef CPU_DIAG
+								++cd_irq_count[cpu->id][i];
+#endif
+							}
+						}
+						else if (g_expected_elapsed_ms > cpu->uIRQTickBoundaryMs[i])
 						{
 							++cpu->pending_irq_count[i];
 							++cpu->uIRQTickCount[i];
@@ -869,6 +916,20 @@ Uint32 get_hz(Uint8 id)
 	}
 
 	return result;
+}
+
+void change_timing_mode(Uint8 id, interupt_timer mode)
+{
+    struct def *cpu = get_struct(id);
+
+    if (cpu)
+    {
+        cpu->timing_mode = mode;
+    }
+    else
+    {
+        fprintf(stderr, "ERROR : Attempted to change timing mode for cpu %d\n", id);
+    }
 }
 
 void change_nmi(Uint8 id, double new_period)

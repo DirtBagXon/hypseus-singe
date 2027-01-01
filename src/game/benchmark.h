@@ -26,10 +26,10 @@ class benchmark : public game
 {
   public:
     benchmark();
-    void start();
-    void set_preset(int);
-    void palette_calculate();
-    void repaint();
+    void start() override;
+    void set_preset(int) override;
+    void palette_calculate() override;
+    void repaint() override;
 
   private:
     Uint32 m_seconds_to_run; // how many seconds to run the benchmark

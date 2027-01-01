@@ -1,16 +1,16 @@
 /*
- * ____ DAPHNE COPYRIGHT NOTICE ____
+ * ____ HYPSEUS COPYRIGHT NOTICE ____
  *
- * Copyright (C) 2001-2005 Mark Broadhead
+ * Copyright (C) 2005-2007 Mark Broadhead 2026 DirtBagXon
  *
- * This file is part of DAPHNE, a laserdisc arcade game emulator
+ * This file is part of HYPSEUS, a laserdisc arcade game emulator
  *
- * DAPHNE is free software; you can redistribute it and/or modify
+ * HYPSEUS is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  *
- * DAPHNE is distributed in the hope that it will be useful,
+ * HYPSEUS is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
@@ -18,374 +18,637 @@
  * You should have received a copy of the GNU General Public License
  * along with this program; if not, write to the Free Software
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ *
+ * Philips 22VP931 high-level command adapter for Hypseus.
+ *
+ * Firefox-specific implementation.
+ *
+ * Design goal:
+ *
+ * A real 22VP931 is a stateful real-time player. Firefox can therefore send
+ * frame-follow commands while video is already running without those commands
+ * necessarily meaning "tear down the current playback timeline and start a new
+ * seek". Hypseus's VLDP backend has a destructive/nonblocking search path and
+ * a separate skip path, so this adapter keeps those semantics distinct.
+ *
+ *   Fxxxxx  running frame follow:
+ *            - small error: leave playback alone
+ *            - modest error: use VLDP skip, preserving PLAYING state
+ *            - large discontinuity: one nonblocking search
+ *
+ *   Dxxxxx  search and halt:
+ *            - always a genuine search, then remain paused
+ *
+ *   PLAY     idempotent while already playing
+ *
+ *   PAUSE    does not launch another search
+ *
+ * While a search is in flight, only the newest requested discontinuity is
+ * retained. Repeated Firefox traffic cannot build a stale seek queue.
+ *
+ * The transport/DAV behavior remains compatible with firefox.cpp.
+ *
  */
 
-// vp931.cpp
-// part of the DAPHNE emulator
-// to be written by Mark Broadhead and Warren Ondras :)
-//
-// This code emulates the Philips 22VP931 used in Firefox and Freedom Fighter
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "../game/game.h"
 #include "vp931.h"
-#include "../io/conout.h"
-#include "../io/numstr.h" // for DEBUG
 #include "../ldp-out/ldp.h"
-#include "../cpu/cpu-debug.h"
+
 #include <plog/Log.h>
 
-#ifdef DEBUG
-#include <assert.h>
-#endif // DEBUG
+#include <algorithm>
+#include <cstring>
 
 namespace vp931
 {
-// True means it's active, which means data is available to be read
-// False means it's inactive, which means data has been read
-bool g_bVP931_DAV = true;
+namespace
+{
+unsigned char command[3] = {};
+unsigned char response[6] = {};
+unsigned char input = 0;
 
-// True means active, which means that it's ok to send a command
-// False means inactive, which means that the buffer is full and the player is
-// processing the byte that was last sent
-bool g_bVP931_DAK = true;
+unsigned int command_size = 0;
+unsigned int response_index = 6;
 
-bool g_bVP931_ResetLine = false;
-bool g_bVP931_ReadLine  = false;
-bool g_bVP931_WriteLine = false;
+bool dav = false;
 
-unsigned char g_u8VP931InputBuf = 0;
+/*
+ * Model the two independent VP931 controller handshakes used by MAME:
+ *
+ *   fromcontroller_pending = a byte is waiting for the 8049 to consume
+ *   tocontroller_pending   = a byte is waiting for the 6809 to read
+ *
+ * These are deliberately separate from the Firefox-facing six-byte DAV
+ * packet. DAV remains buffered for the existing FIRQ handler, while the
+ * output-pending state is cleared by the actual data read.
+ */
+bool fromcontroller_pending = false;
+bool tocontroller_pending = false;
 
-unsigned int g_uVP931CurrentByte = 0;
-unsigned char command_byte[3];
+bool reset_line = false;
+bool read_line = false;
+bool write_line = false;
 
-#define OUTBUF_SIZE 6
+void (*data_ready)(bool) = nullptr;
 
-// the output to be sent from LDP
-unsigned char g_VP931OutBuf[OUTBUF_SIZE];
+/*
+ * A real search is an exceptional operation in the Fxxxxx path.
+ *
+ * search_* describes the one operation currently in flight.
+ * queued_* contains only the newest discontinuity received during that
+ * operation.
+ */
+bool searching = false;
+bool search_play = false;
+bool search_jump = false;
+unsigned int search_target = 0;
+unsigned int search_last_frame = 0;
 
-// which position we are in the output buf
-unsigned int g_uVP931OutBufIdx = 0;
+bool queued_search = false;
+bool queued_play = false;
+bool queued_jump = false;
+unsigned int queued_target = 0;
 
-// how many CPU cycles the DAK is inactive for before it becomes active again
-unsigned int g_cycles_per_dak = 0;
+bool have_follow_target = false;
+unsigned int follow_target = 0;
 
-///////////////////////////////////////////
+// Usual skips are around 90 - we are tolerant here....
+static const unsigned int FOLLOW_TOLERANCE = 4;
+static const unsigned int FOLLOW_SKIP_MAX = 200;
 
-// retrieves the status from our virtual VP931
+static inline unsigned int abs_distance(unsigned int a, unsigned int b)
+{
+    return a > b ? a - b : b - a;
+}
+
+static inline void set_dav(bool active)
+{
+    if (dav == active)
+        return;
+
+    dav = active;
+
+    if (data_ready)
+        data_ready(active);
+}
+
+static inline bool decode_number(unsigned int first, unsigned int &result)
+{
+    /*
+     * For absolute picture commands, bit 3 of the first byte is not a BCD
+     * digit. The remaining bytes contain packed decimal digits.
+     */
+    result = command[first] & (first == 0 ? 7 : 15);
+
+    if (result > 9)
+        return false;
+
+    for (unsigned int i = first + 1; i < 3; ++i)
+    {
+        const unsigned int hi = command[i] >> 4;
+        const unsigned int lo = command[i] & 15;
+
+        if (hi > 9 || lo > 9)
+            return false;
+
+        result = result * 100 + hi * 10 + lo;
+    }
+
+    return true;
+}
+
+void begin_search(unsigned int frame, bool play, bool is_jump)
+{
+    search_target = frame;
+    search_play = play;
+    search_jump = is_jump;
+    search_last_frame = g_ldp->get_current_frame();
+
+    char digits[FRAME_ARRAY_SIZE] = {};
+    g_ldp->framenum_to_frame(frame, digits);
+
+    searching = g_ldp->pre_search(digits, false);
+
+    if (!searching)
+    {
+        LOGW << "VP931: could not start search to frame";
+    }
+}
+
+void queue_search(unsigned int frame, bool play, bool is_jump)
+{
+    queued_search = true;
+    queued_target = frame;
+    queued_play = play;
+    queued_jump = is_jump;
+}
+
+void request_search(unsigned int frame, bool play, bool is_jump)
+{
+    const int status = g_ldp->get_status();
+
+    if (searching || status == LDP_SEARCHING)
+    {
+        /*
+         * Do not stack searches. Firefox may continue talking to the player
+         * while a real search is completing; the newest destination is the
+         * only one that remains useful.
+         */
+        queue_search(frame, play, is_jump);
+        return;
+    }
+
+    begin_search(frame, play, is_jump);
+}
+
+/*
+ * Apply a small Fxxxxx correction without entering LDP_SEARCHING.
+ *
+ * The ldp-vldp implementation of skip() uses VLDP's native skip operation and
+ * repositions the audio stream without going through pre_search(). That is
+ * materially closer to a running 22VP931 player than repeatedly issuing
+ * searches for every frame-follow command.
+ */
+bool apply_follow_correction(unsigned int target)
+{
+    const unsigned int current = g_ldp->get_current_frame();
+    const unsigned int distance = abs_distance(target, current);
+
+    if (distance <= FOLLOW_TOLERANCE)
+        return true;
+
+    if (distance > FOLLOW_SKIP_MAX)
+        return false;
+
+    bool ok = false;
+
+    if (target > current)
+    {
+        ok = g_ldp->pre_skip_forward(distance);
+    }
+    else
+    {
+        ok = g_ldp->pre_skip_backward(distance);
+    }
+
+    if (g_ldp->get_external_vblank())
+        g_ldp->external_vblank();
+
+    return ok;
+}
+
+/*
+ * Firefox Fxxxxx semantics.
+ *
+ * Crucially, the decision is based on the backend's current frame, not merely
+ * the difference between two consecutive F commands. The latter can hide a
+ * persistent VLDP timing error because the ROM may continue issuing targets
+ * four frames apart while VLDP itself is ten frames behind.
+ */
+void follow_frame(unsigned int frame)
+{
+    const int status = g_ldp->get_status();
+
+    have_follow_target = true;
+    follow_target = frame;
+
+    if (searching || status == LDP_SEARCHING)
+    {
+        /*
+         * Do not launch another search. Retain only the newest destination.
+         */
+        queue_search(frame, true, true);
+        return;
+    }
+
+    if (status == LDP_PLAYING)
+    {
+        if (apply_follow_correction(frame))
+            return;
+
+        // Fall back to a search
+        request_search(frame, true, true);
+        return;
+    }
+
+    /*
+     * If playback is not running, an initial F command establishes the
+     * requested playback position. A near-current target needs no search.
+     */
+    const unsigned int current = g_ldp->get_current_frame();
+
+    if (abs_distance(frame, current) <= FOLLOW_TOLERANCE)
+    {
+        g_ldp->pre_play();
+        return;
+    }
+
+    request_search(frame, true, true);
+}
+
+void update_motion()
+{
+    const int status = g_ldp->get_status();
+
+    if (status == LDP_SEARCHING)
+        return;
+
+    if (searching)
+    {
+        searching = false;
+
+        if (search_play && !reset_line)
+            g_ldp->pre_play();
+    }
+
+    if (queued_search && !reset_line)
+    {
+        const unsigned int frame = queued_target;
+        const bool play = queued_play;
+        const bool jump = queued_jump;
+
+        queued_search = false;
+
+        /*
+         * A queued F target can become ordinary playback by the time the
+         * previous search completes. Re-evaluate it instead of blindly
+         * turning every queued target into another search.
+         */
+        if (play && jump)
+        {
+            follow_frame(frame);
+        }
+        else
+        {
+            begin_search(frame, play, jump);
+        }
+    }
+}
+
+void execute_command()
+{
+    /*
+     * Firefox can send PLAY every field. Keep the trace useful without
+     * flooding the log with identical traffic.
+     */
+
+    unsigned int number = 0;
+
+    /*
+     * Dxxxxx = search and halt.
+     * Fxxxxx = running frame follow.
+     */
+    if ((command[0] & 0xf0) == 0xd0 || (command[0] & 0xf0) == 0xf0)
+    {
+        if (!decode_number(0, number))
+        {
+            LOGW << "VP931: invalid picture BCD";
+            return;
+        }
+
+        const bool play = (command[0] & 0xf0) == 0xf0;
+
+        if (play)
+        {
+            follow_frame(number);
+        }
+        else
+        {
+            have_follow_target = false;
+            request_search(number, false, true);
+        }
+
+        return;
+    }
+
+    if (command[0] == 0)
+    {
+        const unsigned int op = command[1] & 0xf0;
+        const int status = g_ldp->get_status();
+
+        switch (op)
+        {
+        case 0x00:
+            /*
+             * PLAY is idempotent. Never restart a search and never call
+             * pre_play() repeatedly while VLDP is already playing.
+             */
+            if (!searching && !queued_search && status != LDP_SEARCHING && status != LDP_PLAYING)
+                g_ldp->pre_play();
+
+            return;
+
+        case 0x20:
+            /*
+             * PAUSE is a state transition, not a new search.
+             */
+            if (searching || status == LDP_SEARCHING)
+            {
+                search_play = false;
+                queued_play = false;
+            }
+            else if (status != LDP_PAUSED)
+                g_ldp->pre_pause();
+
+            return;
+
+        case 0xe0:
+        case 0xf0:
+        {
+            /*
+             * Relative skip while the player is running.
+             *
+             * This is the critical distinction exposed by the Firefox trace:
+             * 00 f0 01 occurs repeatedly while Fxxxxx playback is running.
+             * It is not a request to tear down the playback timeline and
+             * search back one frame. It is a one-frame reverse/forward skip.
+             *
+             * Hypseus has exactly this distinction in ldp: pre_skip_*() goes
+             * through the player's skip path, while pre_search() enters the
+             * asynchronous search state.
+             */
+            if (!decode_number(1, number))
+            {
+                LOGW << "VP931: invalid relative skip BCD";
+                return;
+            }
+
+            if (!number)
+                return;
+
+            /*
+             * If a real search is in flight, do not start another one. A
+             * relative skip belongs to the running timeline, so defer it
+             * rather than converting it into a destructive seek.
+             */
+            if (searching || status == LDP_SEARCHING)
+                return;
+
+            if (status != LDP_PLAYING)
+                return;
+
+            if (op == 0xe0)
+                g_ldp->pre_skip_forward(number);
+            else
+                g_ldp->pre_skip_backward(number);
+
+            return;
+        }
+
+        default:
+            break;
+        }
+    }
+
+}
+
+} // namespace
+
+void set_data_ready_callback(void (*callback)(bool))
+{
+    data_ready = callback;
+}
+
 unsigned char read()
 {
-    unsigned char u8Result = 0;
+    /*
+     * MAME's philips_22vp931_device::data_r() clears the
+     * to-controller pending flag as soon as the 6809 reads the byte.
+     * Keep that handshake independent from the existing six-byte DAV
+     * buffering used by Firefox.
+     */
+    tocontroller_pending = false;
 
-    // safety check
-    if (g_uVP931OutBufIdx < OUTBUF_SIZE) {
-        u8Result = g_VP931OutBuf[g_uVP931OutBufIdx];
-
-#ifdef DEBUG
-// DEBUG
-// string strMsg = "read returned " + numstr::ToStr(u8Result, 16);
-// printline(strMsg.c_str());
-#endif
-    } else {
-        //		printline("VP931 ERROR: read called when there is nothing to
-        //be read");
-    }
-
-    if (!g_bVP931_DAV) {
-        //		printline("VP931 WARNING: read called when DAV wasn't
-        //asserted");
-    }
-
-    return (u8Result);
+    return response_index < 6 ? response[response_index] : 0;
 }
 
-void write(unsigned char u8Val) { g_u8VP931InputBuf = u8Val; }
-
-// returns the number embedded inside the command (5 or 3 digits supported)
-unsigned int get_cmd_num(unsigned int uDigits)
+void write(unsigned char value)
 {
-    unsigned int uResult = 0;
-    unsigned int u       = 0;
-
-#ifdef DEBUG
-    // we only handle 5 and 3 digit cases
-    assert((uDigits == 5) || (uDigits == 3));
-#endif // DEBUG
-
-    // if we're only doing 3 digits, then start 1 digit ahead
-    if (uDigits == 3) {
-        u = 1;
-    }
-
-    // start with the most dignificant digit which is the low nibble of the
-    // command
-    uResult = command_byte[u] & 0xF;
-    ++u;
-
-    while (u < 3) {
-        uResult *= 10;
-        uResult += (command_byte[u] & 0xF0) >> 4;
-        uResult *= 10;
-        uResult += (command_byte[u] & 0x0F);
-        ++u;
-    }
-
-    return uResult;
+    /*
+     * Equivalent to MAME's data_w(): the byte is now pending for the
+     * VP931 controller. The actual command-byte consumption is completed
+     * by change_write_line(), which is the existing high-level 6809->VP931
+     * strobe in this adapter.
+     */
+    input = value;
+    fromcontroller_pending = true;
 }
 
-// don't call this function directly!!!
-void process_cmd(unsigned char value)
+bool is_dav_active()
 {
-    // catch the command
-    command_byte[g_uVP931CurrentByte] = value;
-    ++g_uVP931CurrentByte;
+    return dav;
+}
 
-    // we've got a complete command so process it
-    if (g_uVP931CurrentByte == 3) {
+bool is_dak_active()
+{
+    /*
+     * MAME ready_r() is asserted only when no controller byte is pending.
+     * RSTDSK still dominates the interface while reset is active.
+     */
+    return !reset_line && !fromcontroller_pending;
+}
 
-        LOGD << fmt("CMD: %x %x %x", command_byte[0], command_byte[1], command_byte[2]);
+bool is_oprt_active()
+{
+    return !reset_line;
+}
 
-        g_uVP931CurrentByte = 0;
+void change_write_line(bool active)
+{
+    if (active != write_line &&
+        active &&
+        !reset_line)
+    {
+        command[command_size++] = input;
 
-        if (command_byte[0] == 0x00) {
-            if (command_byte[1] == 0x00) {
-                // firefox sends the play command every field, so we don't want
-                // the log printing 'play' constantly
-                if (g_ldp->get_status() != LDP_PLAYING) {
-                    g_ldp->pre_play();
-                }
-            } else if (command_byte[1] == 0x10) {
-                LOGD << "play reverse received - ignored";
-            } else if (command_byte[1] == 0x20) {
-                g_ldp->pre_pause();
-            } else if ((command_byte[1] & 0xF0) == 0xE0) {
-                unsigned int uSkipFrames = get_cmd_num(3);
-                g_ldp->pre_skip_forward(uSkipFrames);
-            }
-            // else if it's a skip backward command ...
-            else if ((command_byte[1] & 0xF0) == 0xF0) {
-                unsigned int uSkipFrames = get_cmd_num(3);
-                g_ldp->pre_skip_backward(uSkipFrames);
-            } else {
-                LOGW << fmt("Unsupported Command Received: %x %x %x",
-                            command_byte[0],
-                            command_byte[1],
-                            command_byte[2]);
-#ifdef CPU_DEBUG
-                set_cpu_trace(1);
-#endif
-            }
-        } else if (command_byte[0] == 0x02) {
-            LOGD << "Audio commands: Implement Me!";
-        } else if ((command_byte[0] & 0xf0) == 0xd0) {
-            LOGD << "Search and Halt command: Implement Me!";
-#ifdef CPU_DEBUG
-            set_cpu_trace(1);
-#endif
-        }
+        /*
+         * The 8049 has consumed this byte. Do not delay the command or
+         * alter Firefox's existing three-byte command cadence. This is the
+         * handshake boundary corresponding to i8049_from_controller_r().
+         */
+        fromcontroller_pending = false;
 
-        // search and play?
-        else if ((command_byte[0] & 0xf0) == 0xf0) {
-            char pszFrame[FRAME_ARRAY_SIZE];
-
-            unsigned int uFrame = get_cmd_num(5);
-
-            // If the command is received on the first field of the frame, don't
-            // try to skip because that throws our current
-            //  code off BAD :(
-            // The firefox rom is trying to skip on the first and second fields
-            // which we aren't prepared to handle.
-            if ((g_ldp->get_vblank_mini_count() & 1) == 0) {
-               	LOGD << "Search and Play ignored because it's on the first field (FIXME)";
-                g_ldp->framenum_to_frame(uFrame, pszFrame);
-                g_ldp->pre_search(pszFrame, true); // blocking seeking for now
-                                                   // while this is developed
-                g_ldp->pre_play();
-            }
-            // else it's the second field which we are prepared to handle
-            else {
-                unsigned int uCurFrame = g_ldp->get_current_frame();
-
-                // We subtract 1 because if we were trying to search&play
-                // forward 1 frame, we would skip 0 frames forward,
-                //  because we will arrive at the target frame without doing any
-                //  skips.
-                unsigned int uFrameMin1 = uFrame - 1;
-
-                // If we are searching forward, then do a forward skip
-                if (uCurFrame < uFrameMin1) {
-                    LOGD << fmt("Search and Play (skip) to frame %d", uFrame);
-                    g_ldp->pre_skip_forward(uFrameMin1 - uCurFrame);
-                }
-                // else take the easy way out until we find a ROM that actually
-                // uses this functionality
-                else {
-                    g_ldp->framenum_to_frame(uFrame, pszFrame);
-                    g_ldp->pre_search(pszFrame, true); // blocking seeking for
-                                                       // now while this is
-                                                       // developed
-                    g_ldp->pre_play();
-                }
-            }
-        } else {
-            LOGE << fmt("Unsupported Command Received: %x %x %x",
-                        command_byte[0],
-                        command_byte[1],
-                        command_byte[2]);
-#ifdef CPU_DEBUG
-            set_cpu_trace(1);
-#endif
+        if (command_size == 3)
+        {
+            command_size = 0;
+            execute_command();
         }
     }
 
-    // this should never happen if we've implemented this correctly
-    else if (g_uVP931CurrentByte > 3) {
-        LOGE << "g_uVP931CurrentByte > 2";
-    }
+    write_line = active;
 }
 
-bool is_dav_active() { return (g_bVP931_DAV); }
-
-bool is_dak_active() { return (g_bVP931_DAK); }
-
-// this is apparently always true if the LDP is running
-// (oprt stands for operational?)
-bool is_oprt_active() { return true; }
-
-void change_write_line(bool bEnabled)
+void change_read_line(bool active)
 {
-    // if the line has actually changed
-    if (bEnabled != g_bVP931_WriteLine) {
-        // if the write line is enabled, then process the command
-        if (bEnabled) {
-            // safety check: we shouldn't be getting commands if the DAK isn't
-            // enabled
-            if (!g_bVP931_DAK) {
-                LOGW << "write line asserted when DAK wasn't active (ie buffer was full)";
-            }
+    if (read_line && !active && dav)
+    {
+        ++response_index;
 
-            // UPDATE : CPU emulation is too slow using the event callback
-            // (because the cpu interleaving has to be so high),
-            //  so we will make the DAK 'instant' for now.  If another game
-            //  requires some DAK delay, we can check elapsed
-            //  cycles to accomplish the delay.
-            g_bVP931_DAK = true;
-
-            // DAK goes inactive for 15 uS while it is processed, it will become
-            // active again when the CPU event fires
-            //			g_bVP931_DAK = false;
-            //			cpu::set_event(0, g_cycles_per_dak,
-            //event_callback, (void *) NULL);
-
-            process_cmd(g_u8VP931InputBuf);
-        }
-        g_bVP931_WriteLine = bEnabled;
-    }
-    // else there is no change, so ignore
-}
-
-void change_read_line(bool bEnabled)
-{
-    if (bEnabled != g_bVP931_ReadLine) {
-        // if enabled, it means that the ROM is ready to read the next byte from
-        // us
-        if (bEnabled) {
-        }
-        // else if the read line is disabled, it means the ROM has finished
-        // reading the byte, so we can advance our pointer
-        else {
-            // if we still have stuff remaining to be read ...
-            if (g_uVP931OutBufIdx < OUTBUF_SIZE) {
-                ++g_uVP931OutBufIdx;
-                //				printline("VP931 read line was enabled");
-                // TODO : should DAV be disabled, then enabled again?
-            }
-            // else we're at the end of the output buffer, so now receive
-            // commands
-            else {
-                g_bVP931_DAV = false;
-            }
-        }
-        g_bVP931_ReadLine = bEnabled;
-    }
-}
-
-void change_reset_line(bool bEnabled)
-{
-    if (bEnabled != g_bVP931_ResetLine) {
-        if (bEnabled) {
-            LOGD << "RESET received! (ignored)";
-        }
-        g_bVP931_ResetLine = bEnabled;
-    }
-}
-
-void report_vsync()
-{
-    g_bVP931_DAV        = true; // new status waiting
-    g_bVP931_DAK        = true; // not currently processing a command
-    g_uVP931CurrentByte = 0;
-    g_uVP931OutBufIdx   = 0; // move to beginning
-
-    // clear buffer
-    memset(g_VP931OutBuf, 0, sizeof(g_VP931OutBuf));
-
-    // if this is the first vblank of the frame
-    if ((g_ldp->get_vblank_mini_count() & 1) == 0) {
-        g_VP931OutBuf[0] = 0xF0;
-    }
-    // else this is the second vblank of the frame
-    else {
-        // NOTE: only firefox has this code on the 2nd field of the disc, so if
-        // we support any other games that
-        //  use this player (such as freedom fighter) we'll need to improve this
-        g_VP931OutBuf[0] = 0xA0;
+        /*
+         * Keep the existing six-byte buffered DAV packet behavior.
+         *
+         * Firefox's E4A2 FIRQ routine polls the packet as a bounded sequence.
+         * Generating a fresh interrupt for every byte causes the ROM to restart
+         * its handler and can overwrite the packet in RAM. DAV therefore stays
+         * asserted until the sixth byte has been consumed.
+         */
+        if (response_index == 6)
+            set_dav(false);
     }
 
-    unsigned int uCurFrame = g_ldp->get_current_frame();
-    unsigned int uBCD      = 0;
-
-    // convert current frame into BCD format
-    // (only do last 4 digits because most significant digit is part of the
-    // first byte)
-    for (unsigned int u = 0; u < 4; ++u) {
-        uBCD >>= 4;                     // move to the right one hex digit
-        uBCD |= (uCurFrame % 10) << 12; // get least significant digit and put
-                                        // it high enough that we won't lose it
-        uCurFrame /= 10; // move decimal number to the right one digit
-    }
-
-#ifdef DEBUG
-    assert(uCurFrame <= 9);
-#endif
-
-    g_VP931OutBuf[0] |= uCurFrame; // add first digit to first byte (uCurFrame &
-                                   // 0xF is implied here)
-    g_VP931OutBuf[1] = (uBCD >> 8) & 0xFF;
-    g_VP931OutBuf[2] = uBCD & 0xFF;
-    // bytes 3, 4, and 5 are already 0
+    read_line = active;
 }
 
 void reset()
 {
-    unsigned int cpu_hz = cpu::get_hz(0);
-    double dCyclesPerUs = cpu_hz / 1000000.0; // cycles per microsecond
+    set_dav(false);
 
-    g_bVP931_DAV = false; // no status waiting
-    g_bVP931_DAK = false; // won't receive commands
+    reset_line = false;
+    fromcontroller_pending = false;
+    tocontroller_pending = false;
+    read_line = false;
+    write_line = false;
 
-    // How many cycles we pause when we receive a command (DAK goes low then
-    // high)
-    g_cycles_per_dak = (unsigned int)((dCyclesPerUs * 15.0) + 0.5);
+    command_size = 0;
+    response_index = 6;
+
+    searching = false;
+    search_play = false;
+    search_jump = false;
+    search_target = 0;
+    search_last_frame = 0;
+
+    queued_search = false;
+    queued_play = false;
+    queued_jump = false;
+    queued_target = 0;
+
+    have_follow_target = false;
+    follow_target = 0;
+
+    input = 0;
+
+    std::memset(command, 0, sizeof(command));
+    std::memset(response, 0, sizeof(response));
 }
 
-void event_callback(void *dontCare)
+void change_reset_line(bool active)
 {
-    //	printline("vp931 DAK event fired!");
+    if (active == reset_line)
+        return;
 
-    // right now, the only event is the DAK
-    g_bVP931_DAK = true;
+    if (active)
+    {
+        reset();
+
+        /*
+         * Do not manufacture a second seek. If the emulated board resets
+         * while VLDP is already searching, update_motion() will continue to
+         * observe the backend state on subsequent fields.
+         */
+        if (g_ldp->get_status() == LDP_PLAYING)
+            g_ldp->pre_pause();
+    }
+
+    reset_line = active;
 }
+
+void report_vsync()
+{
+    update_motion();
+
+    if (reset_line || dav)
+        return;
+
+    std::memset(response, 0, sizeof(response));
+
+    const int status = g_ldp->get_status();
+    unsigned int frame = g_ldp->get_current_frame();
+
+    if (status == LDP_SEARCHING)
+    {
+        /*
+         * Never report the destination before VLDP has completed the search.
+         * During a running F search, hold the last known frame.
+         */
+        if (searching && search_jump)
+        {
+            frame = search_last_frame;
+            response[3] = search_play ? 4 : 5;
+        }
+        else
+        {
+            response[3] = 8;
+        }
+    }
+    else if (status == LDP_PLAYING)
+    {
+        response[3] = 4;
+    }
+    else if (status == LDP_PAUSED)
+    {
+        response[3] = 5;
+    }
+
+    if (response[3] == 4 || response[3] == 5)
+    {
+        frame = std::min(frame, 79999u);
+
+        /*
+         * Firefox-specific VBI approximation. VLDP does not expose the
+         * original player line-18 field code, so preserve the established
+         * F/A-style packet used by the Firefox adapter.
+         */
+        response[0] = (g_ldp->get_vblank_mini_count() & 1) ? 0xa0 : 0xf0;
+        response[0] |= frame / 10000;
+        response[1] = ((frame / 1000 % 10) << 4) | (frame / 100 % 10);
+        response[2] = ((frame / 10 % 10) << 4) | (frame % 10);
+    }
+
+    response_index = 0;
+
+    /* A fresh response byte is now pending for the 6809. */
+    tocontroller_pending = true;
+    set_dav(true);
 }
+
+} // namespace vp931

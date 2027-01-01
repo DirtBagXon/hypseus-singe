@@ -29,12 +29,12 @@
 
 #include <array>
 #include <time.h>
+#include <sys/stat.h>
 #include <plog/Log.h>
 #include "input.h"
 #include "conout.h"
 #include "keycodes.h"
 #include "homedir.h"
-#include "../video/video.h"
 #include "../hypseus.h"
 #include "../timer/timer.h"
 #include "../game/game.h"
@@ -48,31 +48,54 @@
 #include <fcntl.h> // for non-blocking i/o
 #endif
 
+#ifndef _WIN32
+#include <signal.h>
+#endif
+
+#define INPUT_SET(flag) \
+    (g_inputflags |= (flag))
+
+#define INPUT_CLEAR(flag) \
+    (g_inputflags &= ~(flag))
+
+#define INPUT_HAS(flag) \
+    ((g_inputflags & (flag)) != 0)
+
+#define INPUT_ASSIGN(flag, value) \
+    ((value) ? INPUT_SET(flag) : INPUT_CLEAR(flag))
+
 #include <queue> // STL queue for coin queue
 
 using namespace std;
+
+namespace video
+{
+    extern SDL_Window *get_window();
+    extern void set_forcetop(bool);
+    extern void set_intro(bool);
+    extern void set_vsync(bool);
+    extern void set_opengl(bool);
+    extern void set_vulkan(bool);
+    extern void set_scanlines(bool);
+    extern void set_fullscreen(bool);
+    extern void set_scale_linear(bool);
+    extern void set_display_screen(int);
+    extern void set_preserve_aspect_ratio(bool);
+}
 
 // Win32 doesn't use strcasecmp, it uses stricmp (lame)
 #ifdef WIN32
 #define strcasecmp stricmp
 #endif
 
-static bool g_hotkey = false;
-static bool m_config_valid = true;
+static uint16_t g_inputflags = INPUT_VALID | INPUT_JOYSTICK | INPUT_HAPTIC;
 
 constexpr double DEFAULT_TRIGGER_FACTOR = 0.995; // to trigger the trigger :)
 const int JOY_AXIS_MID  = (int)(MAX_AXIS * (0.75));  // how far they have to move the
                                                      // joystick before it 'grabs'
-
-bool g_use_relative      = false;
-bool g_use_gamepad       = false;
-bool g_use_joystick      = true;  // use a joystick by default
-bool g_invert_hat        = false; // invert joystick hat up/down
-bool g_open_hat          = false; // multiverse HAT (old behaviour)
 unsigned int idle_timer;          // added by JFA for -idleexit
 
-string g_inputini_file = "hypinput.ini"; // Default keymap file
-bool m_altInputFileSet = false;
+string g_inputini_file = DEFAULTCONF; // Default keymap file
 
 uint8_t thisGame = GAME_UNDEFINED;
 
@@ -95,14 +118,23 @@ static SDL_JoystickID g_assigned_hat = 0;
 static int g_mouse_mode = SDL_MOUSE;
 static int g_padindex[MAX_GAMECONTROLLER] = {0};
 
-static uint8_t RELFORMAT = 1;
+static uint8_t g_relative_mode = 1;
 
 static int JOY_AXIS_TRIG = static_cast<int>(MAX_AXIS * DEFAULT_TRIGGER_FACTOR);
+static float JOY_AXIS_SENSITIVITY = 1.0f;
 
 static int g_gamepad_wad = 0;
 
-static bool enabled_haptic = true;
 Uint16 g_haptic[2] = {0, 0};
+
+#ifndef _WIN32
+static volatile sig_atomic_t g_signal_quit = 0;
+
+static void signal_handler(int)
+{
+    g_signal_quit = 1;
+}
+#endif
 
 // the ASCII key words that the parser looks at for the key values
 // NOTE : these are in a specific order, corresponding to the enum in hypseus.h
@@ -183,7 +215,6 @@ static std::array<MouseInfo, MAX_MICE> mouse_ids;
 static size_t mouse_index = 0;
 
 static ControllerSlot g_controllers[MAX_GAMECONTROLLER];
-static bool g_index_reset = false;
 
 // Mouse button to key mappings
 // Added by ScottD for Singe
@@ -343,7 +374,7 @@ static bool mouseButtonMap(SDL_Event *event, bool enable)
             if (button == controller_button_map[j][i]-1)
             {
                 (enable ? input_enable : input_disable)(i, player + g_gamepad_wad);
-                if (enabled_haptic) doRumble(slot);
+                if (INPUT_HAS(INPUT_HAPTIC)) doRumble(slot);
                 return true;
             }
         }
@@ -390,6 +421,12 @@ void set_trigger_threshold(double adj)
     JOY_AXIS_TRIG = static_cast<int>(MAX_AXIS * (adj / 100.0));
 }
 
+void set_axis_sensitivity(int adj)
+{
+    JOY_AXIS_SENSITIVITY = 1.0f +
+        (static_cast<float>(adj - 1) / 4.0f);
+}
+
 static float absLevel(Sint16 limit)
 {
     return (limit - MIN_AXIS) / float(MAX_AXIS - MIN_AXIS);
@@ -397,37 +434,53 @@ static float absLevel(Sint16 limit)
 
 static bool parse_bool(const char* val)
 {
-    return val && strcasecmp(val, "TRUE") == 0;
+    return val && (strcasecmp(val, "TRUE") == 0 || strcasecmp(val, "ON") == 0);
 }
 
 static void CFG_System()
 {
     struct mpo_io *io;
     string cur_line = "";
-    string key_name = "", sval1 = "",  eq_sign = "";
+    string key_name = "", sval1 = "", eq_sign = "";
 
-    if (m_altInputFileSet && !g_index_reset)
+    if (INPUT_HAS(INPUT_ALTFILE) && !INPUT_HAS(INPUT_INDEXRESET))
     {
         string keyinput_notice = "Loading alternate keymap file: ";
         keyinput_notice += g_inputini_file.c_str();
         LOGI << keyinput_notice.c_str();
     }
 
-    string strHypInput = g_homedir.find_file(g_inputini_file.c_str(), true);
+    // When a folder level specific INI is active, it supplies only GAMEPAD
+    // from [GLOBAL]. Other system settings continue to come from the user's
+    // main configuration, so a per-game keymap cannot override global video,
+    // audio, or input preferences via [GLOBAL] but it can via [GAME]
+    const bool folder_config = INPUT_HAS(INPUT_FOLDERCONFIG);
+    const string folder_input = g_inputini_file;
+    string strHypInput;
 
-    if (!m_altInputFileSet)
-        defaultConfig(strHypInput, g_use_gamepad);
-
-    io = mpo_open(strHypInput.c_str(), MPO_OPEN_READONLY);
-
-    if (!io)
-    {
-        LOGW << fmt("%s inaccessible, using defaults", g_inputini_file.c_str());
-        m_config_valid = false;
-        return;
+    if (folder_config) {
+        strHypInput = g_homedir.find_file(DEFAULTCONF, true);
+        struct stat config_info;
+        if (stat(strHypInput.c_str(), &config_info) != 0) {
+            string gamepad_config = g_homedir.find_file(GAMEPADCONF, true);
+            if (stat(gamepad_config.c_str(), &config_info) == 0)
+                strHypInput = gamepad_config;
+            else
+                strHypInput = g_homedir.find_file(INPUT_HAS(INPUT_GAMEPAD) ?
+                    GAMEPADCONF : DEFAULTCONF, true);
+        }
+    } else {
+        strHypInput = g_homedir.find_file(g_inputini_file.c_str(), true);
+        if (!INPUT_HAS(INPUT_ALTFILE))
+            defaultConfig(strHypInput, INPUT_HAS(INPUT_GAMEPAD));
     }
 
     LOGD << "Configuring system ...";
+
+    if (INPUT_HAS(INPUT_GAMELEVEL))
+    {
+        LOGI << "[GAME] arguments were altered via folder level .ini";
+    }
 
     auto system_config = [&](const std::string& key, const char* val)
     {
@@ -447,15 +500,17 @@ static void CFG_System()
             video::set_fullscreen(parse_bool(val));
         } else if (strcasecmp(key.c_str(), "MANYMOUSE") == 0) {
             g_game->set_manymouse(parse_bool(val));
+        } else if (strcasecmp(key.c_str(), "JOYMOUSE") == 0) {
+            INPUT_ASSIGN(INPUT_AXISMODE, parse_bool(val));
         } else if (strcasecmp(key.c_str(), "GAMEPAD") == 0) {
-            g_use_gamepad = parse_bool(val);
-            g_use_joystick = !g_use_gamepad;
+            INPUT_ASSIGN(INPUT_GAMEPAD, parse_bool(val));
+            INPUT_ASSIGN(INPUT_JOYSTICK, !INPUT_HAS(INPUT_GAMEPAD));
 #ifdef BUILD_SINGE
         } else if (strcasecmp(key.c_str(), "FULLALPHA") == 0) {
-                if (parse_bool(val) && thisGame == GAME_SINGE) {
-                    singe* l_singe = dynamic_cast<singe*>(g_game);
-                    if (l_singe) l_singe->enableFullAlpha();
-                }
+            if (parse_bool(val) && thisGame == GAME_SINGE) {
+                singe* l_singe = dynamic_cast<singe*>(g_game);
+                if (l_singe) l_singe->enableFullAlpha();
+            }
 #endif
         } else if (strcasecmp(key.c_str(), "SCANLINES") == 0) {
             video::set_scanlines(parse_bool(val));
@@ -463,63 +518,97 @@ static void CFG_System()
             video::set_intro(parse_bool(val));
         } else if (strcasecmp(key.c_str(), "LINEARSCALE") == 0) {
             video::set_scale_linear(parse_bool(val));
-        } else if (strcasecmp(key.c_str(), "GRAPHICAPI") == 0)
-	{
+        } else if (strcasecmp(key.c_str(), "VSYNC") == 0) {
+            video::set_vsync(parse_bool(val));
+        } else if (strcasecmp(key.c_str(), "GRAPHICAPI") == 0) {
             bool opengl = (strcasecmp(val, "OPENGL") == 0);
             bool vulkan = (strcasecmp(val, "VULKAN") == 0);
-
             if (opengl || vulkan) {
                 video::set_opengl(opengl);
                 video::set_vulkan(vulkan);
             }
-        }
-        else
-        {
+        } else {
             LOGW << "Unknown [GLOBAL] config: " << key.c_str();
         }
     };
 
-    while (strcasecmp(cur_line.c_str(), "[GLOBAL]") != 0)
+    // Read a [GLOBAL] section, optionally accepting only GAMEPAD or skipping
+    auto read_global = [&](const string& path, int mode) -> bool
     {
-        read_line(io, cur_line);
-        if (io->eof)
+        // mode 1: read only GAMEPAD; mode 2: read everything except GAMEPAD;
+        // mode 0: normal behaviour (read all keys).
+        io = mpo_open(path.c_str(), MPO_OPEN_READONLY);
+        if (!io)
+            return false;
+
+        cur_line.clear();
+        while (strcasecmp(cur_line.c_str(), "[GLOBAL]") != 0) {
+            read_line(io, cur_line);
+            if (io->eof) {
+                LOGD << fmt("[GLOBAL] section missing in %s", path.c_str());
+                mpo_close(io);
+                return true;
+            }
+        }
+
+        while (!io->eof) {
+            if (read_line(io, cur_line) <= 0)
+                continue;
+            if (!find_word(cur_line.c_str(), key_name, cur_line))
+                continue;
+            if (!key_name.empty() && key_name[0] == '#')
+                continue;
+            if (strcasecmp(key_name.c_str(), "END") == 0)
+                break;
+            if (!(find_word(cur_line.c_str(), eq_sign, cur_line) && eq_sign == "="))
+                continue;
+            if (!find_word(cur_line.c_str(), sval1, cur_line))
+                continue;
+
+            const bool is_gamepad = strcasecmp(key_name.c_str(), "GAMEPAD") == 0;
+            if ((mode == 1 && !is_gamepad) || (mode == 2 && is_gamepad))
+                continue;
+
+            LOGI << fmt("[GLOBAL] overrides %s with %s", key_name.c_str(), sval1.c_str());
+            system_config(key_name, sval1.c_str());
+        }
+        mpo_close(io);
+        return true;
+    };
+
+    LOGD << "Configuring system ...";
+
+    if (folder_config) {
+        // Apply only GAMEPAD from the framefile game level INI, if available.
+        if (!read_global(folder_input, 1))
         {
-            LOGD << fmt("[GLOBAL] section missing in %s", g_inputini_file.c_str());
-            goto cleanup;
+            LOGW << fmt("%s inaccessible; ignoring per-game [GLOBAL] GAMEPAD", folder_input.c_str());
+        }
+
+        // Ensure a standard config exists if neither global config is present.
+        struct stat config_info;
+        if (stat(strHypInput.c_str(), &config_info) != 0)
+            defaultConfig(strHypInput, INPUT_HAS(INPUT_GAMEPAD));
+
+        if (!read_global(strHypInput, 2)) {
+            LOGW << fmt("%s inaccessible, using defaults", strHypInput.c_str());
+            INPUT_CLEAR(INPUT_VALID);
+            return;
         }
     }
-
-    while (!io->eof)
+    else
     {
-        if (read_line(io, cur_line) <= 0)
-            continue;
-
-        if (!find_word(cur_line.c_str(), key_name, cur_line))
-            continue;
-
-        if (!key_name.empty() && key_name[0] == '#')
-            continue;
-
-        if (strcasecmp(key_name.c_str(), "END") == 0)
-            break;
-
-        if (!(find_word(cur_line.c_str(), eq_sign, cur_line) && eq_sign == "="))
-            continue;
-
-        if (!find_word(cur_line.c_str(), sval1, cur_line))
-            continue;
-
-        LOGI << fmt("[GLOBAL] overrides %s with %s", key_name.c_str(), sval1.c_str());
-        system_config(key_name, sval1.c_str());
+        if (!read_global(strHypInput, 0)) {
+            LOGW << fmt("%s inaccessible, using defaults", g_inputini_file.c_str());
+            INPUT_CLEAR(INPUT_VALID);
+            return;
+        }
     }
-
-cleanup:
-    mpo_close(io);
 }
 
 static void CFG_Keys()
 {
-    if (!m_config_valid) return;
+    if (!INPUT_HAS(INPUT_VALID)) return;
 
     int count = 0;
     struct mpo_io *io;
@@ -529,7 +618,8 @@ static void CFG_Keys()
     int val1 = 0, val2 = 0, val3 = 0, val4 = 0, val5 = 0, val6 = 0;
     bool warn = true;
 
-    string strHypInput = g_homedir.find_file(g_inputini_file.c_str(), true);
+    string strHypInput = INPUT_HAS(INPUT_FOLDERCONFIG) ? g_inputini_file.c_str() :
+                        g_homedir.find_file(g_inputini_file.c_str(), true);
 
     io = mpo_open(strHypInput.c_str(), MPO_OPEN_READONLY);
 
@@ -544,14 +634,18 @@ static void CFG_Keys()
 
     cur_line = "";
 
-    SDL_JoystickID *ids = (g_use_gamepad) ? SDL_GetGamepads(&count) :
+    SDL_JoystickID *ids = (INPUT_HAS(INPUT_GAMEPAD)) ? SDL_GetGamepads(&count) :
                                SDL_GetJoysticks(&count);
     SDL_free(ids);
 
-    if (!g_open_hat && g_use_joystick && count > 1)
+    if (!INPUT_HAS(INPUT_OPENHAT) && INPUT_HAS(INPUT_JOYSTICK))
     {
         g_assigned_hat = g_controllers[0].device;
-        LOGI << fmt("Joystick HAT enabled on stick: [ID:%d]", g_assigned_hat);
+
+        if (count > 1)
+        {
+            LOGI << fmt("Joystick HAT enabled on stick: [ID:%d]", g_assigned_hat);
+        }
     }
 
     while (strcasecmp(cur_line.c_str(), "[KEYBOARD]") != 0)
@@ -589,7 +683,7 @@ static void CFG_Keys()
                     val1 = isdigit(sval1[0]) ? atoi(sval1.c_str()) : sdl3_keycode(sval1.c_str());
                     val2 = isdigit(sval2[0]) ? atoi(sval2.c_str()) : sdl3_keycode(sval2.c_str());
 
-                    if (g_use_gamepad)
+                    if (INPUT_HAS(INPUT_GAMEPAD))
                         val3 = isdigit(sval3[0]) ? atoi(sval3.c_str()) :
                                sdl3_controller_button(sval3.c_str());
                     else
@@ -607,14 +701,14 @@ static void CFG_Keys()
                     val4 = 0;
                     if (find_word(cur_line.c_str(), sval4, cur_line))
                     {
-                        if (g_use_gamepad)
+                        if (INPUT_HAS(INPUT_GAMEPAD))
                             val4 = (isdigit(sval4[0])) ? atoi(sval4.c_str()) :
                                     sdl3_controller_axis(sval4.c_str());
                         else
                             val4 = atoi(sval4.c_str());
                     }
 
-                    if (g_use_gamepad)
+                    if (INPUT_HAS(INPUT_GAMEPAD))
                     {
                         val5 = val6 = 0;
                         if (find_word(cur_line.c_str(), sval5, cur_line))
@@ -648,7 +742,7 @@ static void CFG_Keys()
                                 else
                                 {
                                     int divider = (sval3.length() == 4) ? 1000 : 100;
-                                    if (g_use_joystick) id = safe_id(val3 / divider);
+                                    if (INPUT_HAS(INPUT_JOYSTICK)) id = safe_id(val3 / divider);
 
                                     controller_button_map[id][i] = (val3 % divider);
                                 }
@@ -658,13 +752,13 @@ static void CFG_Keys()
                             {
                                 id = 0;
                                 int divider = (sval4.length() > 4) ? 1000 : 100;
-                                if (g_use_joystick) id = safe_id(abs(val4 / divider));
+                                if (INPUT_HAS(INPUT_JOYSTICK)) id = safe_id(abs(val4 / divider));
 
                                 controller_axis_map[id][i][0] = abs(val4 % divider);
                                 controller_axis_map[id][i][1] = (val4 == 0) ? 0 : ((val4 < 0) ? -1 : 1);
                             }
 
-                            if (g_use_gamepad && val5 != 0)
+                            if (INPUT_HAS(INPUT_GAMEPAD) && val5 != 0)
                             {
                                 id = 1;
                                 controller_button_map[id][i] = val5;
@@ -858,12 +952,12 @@ static void SDL_gamepad_init()
         }
     }
 
-    if (g_index_reset) reOrderIndex();
+    if (INPUT_HAS(INPUT_INDEXRESET)) reOrderIndex();
 
     CFG_Keys();
 }
 
-static void manymouse_init_mice(void)
+static bool manymouse_init_mice(void)
 {
     LOGI << "Using ManyMouse for mice input.";
 
@@ -877,9 +971,9 @@ static void manymouse_init_mice(void)
 
     if (g_available_mice == 0)
     {
-        LOGW << "No mice detected!";
-        if (g_use_gamepad) g_game->set_mice_detected(connectedGamepads());
-        return;
+        LOGW << "No mice detected via ManyMouse!";
+        if (INPUT_HAS(INPUT_GAMEPAD)) g_game->set_mice_detected(connectedGamepads());
+        return false;
     }
     else
     {
@@ -898,12 +992,17 @@ static void manymouse_init_mice(void)
         }
     }
 
-    if (g_use_gamepad)
+    if (INPUT_HAS(INPUT_GAMEPAD))
     {
         LOGI << "Manage overlap in Mouse and Gamepad #id allocations in device selection.";
         if (connectedGamepads() > g_available_mice)
             g_game->set_mice_detected(connectedGamepads());
+
+        if (INPUT_HAS(INPUT_AXISMODE))
+            INPUT_CLEAR(INPUT_AXISMODE);
     }
+
+    return true;
 }
 
 static bool set_mouse_mode(int thisMode)
@@ -933,8 +1032,7 @@ static bool set_mouse_mode(int thisMode)
         mouse_buttons_map[4] = SWITCH_MOUSE_SCROLL_DOWN; // 4 (Wheel Down)
         mouse_buttons_map[5] = SWITCH_MOUSE_DISCONNECT;
 
-        manymouse_init_mice();
-        result = true;
+        result = manymouse_init_mice();
     }
 
     return result;
@@ -1039,6 +1137,16 @@ int SDL_input_init()
 {
     int result = 0;
 
+#ifndef _WIN32
+    struct sigaction sa {};
+    sa.sa_handler = signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+#endif
+
     if (thisGame == GAME_UNDEFINED)
         thisGame = g_game->get_game_type();
 
@@ -1055,7 +1163,7 @@ int SDL_input_init()
         (Uint32)(STICKY_COIN_SECONDS * cpu::get_hz(0)); // only needs to be
                                                         // calculated once
 
-    if (g_use_gamepad)
+    if (INPUT_HAS(INPUT_GAMEPAD))
     {
         string strGCdb = g_homedir.find_file("gamecontrollerdb.txt", true);
 
@@ -1080,7 +1188,7 @@ int SDL_input_init()
     } else {
 
         // if joystick usage is enabled
-        if (g_use_joystick)
+        if (INPUT_HAS(INPUT_JOYSTICK))
         {
             // open joysticks
             int count = 0;
@@ -1133,18 +1241,21 @@ int SDL_input_init()
     if (g_game->get_manymouse() && thisGame != GAME_THAYERS)
         g_mouse_mode = MANY_MOUSE;
 
-    if (thisGame == GAME_THAYERS) RELFORMAT = 0;
+    if (thisGame == GAME_THAYERS) g_relative_mode = 0;
 
     if (g_game->get_mouse_enabled())
     {
         if (!set_mouse_mode(g_mouse_mode))
         {
-            LOGE << "Mouse initialization failed.";
-            set_quitflag();
-            return 0;
+            if (g_mouse_mode == MANY_MOUSE && !INPUT_HAS(INPUT_GAMEPAD))
+            {
+                g_mouse_mode = SDL_MOUSE;
+                set_mouse_mode(g_mouse_mode);
+                LOGI << "Reverting to SDL mouse input.";
+            }
         }
 
-        if (g_use_relative && RELFORMAT > 0)
+        if (INPUT_HAS(INPUT_USERELATIVE) && g_relative_mode > 0)
             set_relative_mice();
     }
 
@@ -1180,6 +1291,14 @@ void SDL_input_shutdown(void)
 // checks to see if there is incoming input, and acts on it
 void SDL_check_input()
 {
+#ifndef _WIN32
+    if (g_signal_quit)
+    {
+        g_signal_quit = 0;
+        set_quitflag();
+    }
+#endif
+
     SDL_Event event{};
 
     while ((SDL_PollEvent(&event)) && (!get_quitflag()))
@@ -1314,7 +1433,7 @@ void process_event(SDL_Event *event)
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
     {
-        if (g_use_joystick) break;
+        if (INPUT_HAS(INPUT_JOYSTICK)) break;
         SDL_JoystickID id = event->gdevice.which;
         int slot = findSlotByDevice(id, GAMEPAD);
         if (slot < 0) break;
@@ -1330,8 +1449,8 @@ void process_event(SDL_Event *event)
     }
     case SDL_EVENT_GAMEPAD_ADDED:
     {
-        if (g_use_joystick) break;
-        if (g_index_reset) break;
+        if (INPUT_HAS(INPUT_JOYSTICK)) break;
+        if (INPUT_HAS(INPUT_INDEXRESET)) break;
 
         SDL_JoystickID id = event->gdevice.which;
 
@@ -1355,12 +1474,12 @@ void process_event(SDL_Event *event)
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (g_use_joystick) break;
+        if (INPUT_HAS(INPUT_JOYSTICK)) break;
         process_controller_motion(event);
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     {
-        if (g_use_joystick) break;
+        if (INPUT_HAS(INPUT_JOYSTICK)) break;
         reset_idle(); // added by JFA for -idleexit
         if (g_mouse_mode == MANY_MOUSE)
         {
@@ -1377,18 +1496,18 @@ void process_event(SDL_Event *event)
         {
             if (controller_button_map[g_controllers[slot].player][i]-1 == event->gbutton.button)
             {
-                if (i == SWITCH_COIN1) g_hotkey = true;
+                if (i == SWITCH_COIN1) INPUT_SET(INPUT_HOTKEY);
                 input_enable(i, (g_mouse_mode == MANY_MOUSE) ?
                                      g_controllers[slot].player + g_gamepad_wad : NOMOUSE);
-                if (enabled_haptic) doRumble(slot);
+                if (INPUT_HAS(INPUT_HAPTIC)) doRumble(slot);
             }
         }
         break;
         }
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
     {
-        if (g_use_joystick) break;
-        g_hotkey = false;
+        if (INPUT_HAS(INPUT_JOYSTICK)) break;
+        INPUT_CLEAR(INPUT_HOTKEY);
         reset_idle(); // added by JFA for -idleexit
         if (g_mouse_mode == MANY_MOUSE)
         {
@@ -1411,11 +1530,11 @@ void process_event(SDL_Event *event)
         break;
     }
     case SDL_EVENT_JOYSTICK_AXIS_MOTION:
-        if (g_use_gamepad) break;
+        if (INPUT_HAS(INPUT_GAMEPAD)) break;
         process_joystick_motion(event);
         break;
     case SDL_EVENT_JOYSTICK_HAT_MOTION:
-        if (g_use_gamepad) break;
+        if (INPUT_HAS(INPUT_GAMEPAD)) break;
         // only process events for the first hat on device
         if (event->jhat.hat == 0)
         {
@@ -1425,9 +1544,9 @@ void process_event(SDL_Event *event)
         break;
     case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
     {
-        if (g_use_gamepad) break;
+        if (INPUT_HAS(INPUT_GAMEPAD)) break;
         reset_idle(); // added by JFA for -idleexit
-        SDL_JoystickID id = event->gdevice.which;
+        SDL_JoystickID id = event->jdevice.which;
         int slot = findSlotByDevice(id, JOYSTICK);
 
         // loop through map and find corresponding action
@@ -1435,7 +1554,7 @@ void process_event(SDL_Event *event)
         {
             if (event->jbutton.button == controller_button_map[g_controllers[slot].player][i]-1)
             {
-                if (i == SWITCH_COIN1) g_hotkey = true;
+                if (i == SWITCH_COIN1) INPUT_SET(INPUT_HOTKEY);
                 input_enable(i, NOMOUSE);
                 break;
             }
@@ -1444,11 +1563,11 @@ void process_event(SDL_Event *event)
     }
     case SDL_EVENT_JOYSTICK_BUTTON_UP:
     {
-        if (g_use_gamepad) break;
+        if (INPUT_HAS(INPUT_GAMEPAD)) break;
         reset_idle(); // added by JFA for -idleexit
-        g_hotkey = false;
+        INPUT_CLEAR(INPUT_HOTKEY);
 
-        SDL_JoystickID id = event->gdevice.which;
+        SDL_JoystickID id = event->jdevice.which;
         int slot = findSlotByDevice(id, JOYSTICK);
         // loop through map and find corresponding action
         for (i = 0; i < SWITCH_COUNT; i++)
@@ -1515,7 +1634,7 @@ void process_event(SDL_Event *event)
                     const MouseInfo* mouse = GetMouseInfo(event->motion.which);
                     Sint8 player = mouse ? mouse->player_id : NOMOUSE;
 
-                    switch (RELFORMAT)
+                    switch (g_relative_mode)
                     {
                     case 0:
                         g_game->OnMouseMotion(event->motion.x, event->motion.y, event->motion.xrel,
@@ -1656,8 +1775,14 @@ void process_controller_motion(SDL_Event *event)
             y_axis[player] = value;
         }
 
-        int x = (int)(absLevel(x_axis[player]) * width);
-        int y = (int)(absLevel(y_axis[player]) * height);
+        float nx = 0.5f + (absLevel(x_axis[player]) - 0.5f) * JOY_AXIS_SENSITIVITY;
+        float ny = 0.5f + (absLevel(y_axis[player]) - 0.5f) * JOY_AXIS_SENSITIVITY;
+
+        nx = std::max(0.0f, std::min(nx, 1.0f));
+        ny = std::max(0.0f, std::min(ny, 1.0f));
+
+        int x = (int)(nx * width);
+        int y = (int)(ny * height);
 
         int relx = x - prev_x[player];
         int rely = y - prev_y[player];
@@ -1684,7 +1809,7 @@ void process_controller_motion(SDL_Event *event)
                     if (!controller_trigger_pressed[player][axis])
                     {
                         input_enable(i, device);
-                        if (enabled_haptic) doRumble(slot);
+                        if (INPUT_HAS(INPUT_HAPTIC)) doRumble(slot);
                         controller_trigger_pressed[player][axis] = true;
                     }
                 }
@@ -1756,7 +1881,50 @@ void process_joystick_motion(SDL_Event *event)
 
     SDL_JoystickID id = event->jdevice.which;
     int slot = findSlotByDevice(id, JOYSTICK);
+    const int axis = event->jaxis.axis;
+    const int value = event->jaxis.value;
     const int player = g_controllers[slot].player;
+
+    if (INPUT_HAS(INPUT_AXISMODE))
+    {
+        static Sint16 x_axis = 0;
+        static Sint16 y_axis = 0;
+        static int prev_x = 0;
+        static int prev_y = 0;
+
+        static const int width = video::get_video_width();
+        static const int height = video::get_video_height();
+
+        // We use only base axis 0 and 1 here.
+        if (axis == 0)
+        {
+            x_axis = value;
+        }
+        else if (axis == 1)
+        {
+            y_axis = value;
+        }
+
+        float nx = 0.5f + (absLevel(x_axis) - 0.5f) * JOY_AXIS_SENSITIVITY;
+        float ny = 0.5f + (absLevel(y_axis) - 0.5f) * JOY_AXIS_SENSITIVITY;
+
+        nx = std::max(0.0f, std::min(nx, 1.0f));
+        ny = std::max(0.0f, std::min(ny, 1.0f));
+
+        int x = (int)(nx * width);
+        int y = (int)(ny * height);
+
+        int relx = x - prev_x;
+        int rely = y - prev_y;
+
+        if (relx | rely)
+        {
+            g_game->OnMouseMotion(x, y, relx, rely, NOMOUSE);
+
+            prev_x = x;
+            prev_y = y;
+        }
+    }
 
     // loop through map and find corresponding action
     int key = -1;
@@ -1803,7 +1971,7 @@ void process_joystick_hat_motion(SDL_Event *event)
     SDL_JoystickID id = event->jdevice.which;
     int slot = findSlotByDevice(id, JOYSTICK);
 
-    if (!g_open_hat && (g_controllers[slot].device != g_assigned_hat))
+    if (!INPUT_HAS(INPUT_OPENHAT) && (g_controllers[slot].device != g_assigned_hat))
         return;
 
     static Uint8 prev_hat_position = SDL_HAT_CENTERED;
@@ -1813,10 +1981,10 @@ void process_joystick_hat_motion(SDL_Event *event)
     switch (hat_movement)
     {
         case SDL_HAT_UP:
-            hat = g_invert_hat ? SWITCH_DOWN : SWITCH_UP;
+            hat = INPUT_HAS(INPUT_INVERTHAT) ? SWITCH_DOWN : SWITCH_UP;
             break;
         case SDL_HAT_DOWN:
-            hat = g_invert_hat ? SWITCH_UP : SWITCH_DOWN;
+            hat = INPUT_HAS(INPUT_INVERTHAT) ? SWITCH_UP : SWITCH_DOWN;
             break;
         case SDL_HAT_LEFT:
             hat = SWITCH_LEFT;
@@ -1866,7 +2034,7 @@ void input_enable(Uint8 move, Sint8 mouseID)
             set_quitflag();
             break;
         case SWITCH_START1:
-            if (g_hotkey)
+            if (INPUT_HAS(INPUT_HOTKEY))
                 set_quitflag();
             else
                 g_game->input_enable(move, mouseID);
@@ -1952,44 +2120,59 @@ void reset_idle(void)
 // end edit
 
 // primarily to disable joystick use if user wishes not to use one
-void set_use_joystick(bool val) { g_use_joystick = val; }
-void set_invert_hat(bool val) { g_invert_hat = val; }
-void set_open_hat(bool val) { g_open_hat = val; }
+void set_use_joystick(bool val) { INPUT_ASSIGN(INPUT_JOYSTICK, val); }
+void set_invert_hat(bool val) { INPUT_ASSIGN(INPUT_INVERTHAT, val); }
+void set_open_hat(bool val) { INPUT_ASSIGN(INPUT_OPENHAT, val); }
 
 // Allow us to specify an alternate keymap.ini file
 void set_inputini_file(const char *inputFile)
 {
-    m_altInputFileSet = true;
+    INPUT_SET(INPUT_ALTFILE);
     g_inputini_file = inputFile;
+}
+
+void notify_gamelevel_args()
+{
+    INPUT_SET(INPUT_GAMELEVEL);
 }
 
 int get_realmouse_attached()
 {
-    return g_use_relative ? mouse_index : g_available_mice;
+    return INPUT_HAS(INPUT_USERELATIVE) ? mouse_index : g_available_mice;
 }
 
 int get_mouse_wad()
 {
-    return g_use_relative ? MAX_MICE : 0;
+    return INPUT_HAS(INPUT_USERELATIVE) ? MAX_MICE : 0;
+}
+
+void set_axis_mode(bool value)
+{
+    INPUT_ASSIGN(INPUT_AXISMODE, value);
 }
 
 void set_mouse_raw(bool format)
 {
-    RELFORMAT = format ? 0 : 1;
+    g_relative_mode = format ? 0 : 1;
 }
 
 void set_relative_init()
 {
-    g_use_relative = true;
+    INPUT_SET(INPUT_USERELATIVE);
+}
+
+void set_folder_config()
+{
+    INPUT_SET(INPUT_FOLDERCONFIG);
 }
 
 void set_use_gamepad(bool value)
 {
-    g_use_gamepad = value;
-    g_use_joystick = !value;
+    INPUT_ASSIGN(INPUT_GAMEPAD, value);
+    INPUT_ASSIGN(INPUT_JOYSTICK, !value);
 
-    if (!m_altInputFileSet && value)
-        g_inputini_file = "hypinput_gamepad.ini";
+    if (!INPUT_HAS(INPUT_ALTFILE) && value)
+        g_inputini_file = GAMEPADCONF;
 }
 
 void set_gamepad_order(int *c, int max)
@@ -1999,12 +2182,12 @@ void set_gamepad_order(int *c, int max)
         g_padindex[i] = (uint8_t)(c[i] - 1);
     }
 
-    g_index_reset = true;
+    INPUT_SET(INPUT_INDEXRESET);
 }
 
 void set_gamepad_wad(bool enable)
 {
-    g_gamepad_wad = enable ? 100 : 0;
+    g_gamepad_wad = enable ? GAMEPAD_WAD : 0;
 }
 
 int get_gamepad_wad()
@@ -2017,7 +2200,7 @@ int get_gamepad_attached()
     return connectedGamepads();
 }
 
-void disable_haptics() { enabled_haptic = false; }
+void disable_haptics() { INPUT_CLEAR(INPUT_HAPTIC); }
 
 void set_haptic(Uint8 value)
 {
@@ -2027,7 +2210,7 @@ void set_haptic(Uint8 value)
 
 void do_gamepad_rumble(Uint8 str, Uint8 len, Uint8 player)
 {
-    if (!enabled_haptic) return;
+    if (!INPUT_HAS(INPUT_HAPTIC)) return;
 
     for (int i = 0; i < MAX_GAMECONTROLLER; i++)
     {

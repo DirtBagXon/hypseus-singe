@@ -89,6 +89,8 @@ string m_oggpath         = "";
 bool g_audio_ldp_sync    = false;
 Uint8 g_ovseek_trigger   = 0;
 
+int g_leftover_samples   = 0;
+
 #ifdef AUDIO_DEBUG
 Uint64 g_u64CallbackByteCount      = 0;
 unsigned int g_uCallbackFloodTimer = 0;
@@ -501,6 +503,7 @@ bool ldp_vldp::seek_audio(Uint64 u64Samples)
 
         if (ov_seekable(&s_ogg))
         {
+            g_leftover_samples = 0;
             ov_pcm_seek(&s_ogg, u64Samples);
             g_audio_playing = false; // audio should not be playing immediately
                                      // after a seek
@@ -545,7 +548,6 @@ void ldp_vldp::audio_pause()
 
 char g_small_buf[AUDIO_BUF_CHUNK]     = {0};
 Uint8 g_leftover_buf[AUDIO_BUF_CHUNK] = {0};
-int g_leftover_samples                = 0;
 
 // our audio callback
 void ldp_vldp_audio_callback(Uint8 *stream, int len, int unused)

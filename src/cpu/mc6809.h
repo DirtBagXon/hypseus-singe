@@ -52,9 +52,10 @@
 extern FILE *mc6809_ftrace;
 #endif
 
+#include <stdint.h>
 #include "6809infc.h"
 
-typedef unsigned long int mc6809_clock_t;  /* entier 64-bit */
+typedef uint64_t mc6809_clock_t;  /* entier 64-bit */
 
 #define MC6809_FETCH_BUFFER_SIZE  5
 #define MC6809_TIMER_DISABLED     (mc6809_clock_t) -1
@@ -115,9 +116,9 @@ extern const char *mc6809_info(void *unused, int regnum);
 
 extern int  mc6809_TimeExec(mc6809_clock_t);
 extern mc6809_clock_t mc6809_clock(void);
+extern unsigned int mc6809_elapsedcycles(void);
 extern int  mc6809_irq;
 extern int  mc6809_nmi;
 extern int  mc6809_firq;
 
 #endif
-

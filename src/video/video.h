@@ -36,32 +36,11 @@
 #define ASPECTSD 133
 #define ASPECTWS 178 // Round up
 #define NOSQUARE 0x2D0
-#define TITLE_LENGTH 42
-
-#define YUV_H 0x00
-#define YUV_V 0x01
-#define YUV_FLAG_BLEND     0x01
-#define YUV_FLAG_GRAYSCALE 0x02
-#define YUV_FLAG_LUMA      0x04
-
-#define VIDEO_SET(flag) \
-    (g_vflags |= (flag))
-
-#define VIDEO_CLEAR(flag) \
-    (g_vflags &= ~(flag))
-
-#define VIDEO_HAS(flag) \
-    ((g_vflags & (flag)) != 0)
-
-#define VIDEO_ASSIGN(flag, value) \
-    ((value) ? VIDEO_SET(flag) : VIDEO_CLEAR(flag))
-
-#define VIDEO_TOGGLE(flag) \
-    (g_vflags ^= (flag))
 
 #include <SDL3_ttf/SDL_ttf.h>
 #include <SDL3/SDL.h>
 #include <vector>
+#include "yuv.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -107,14 +86,6 @@ enum
     B_CADET_OFF,
     B_EMPTY
 }; // bitmaps
-
-enum
-{
-    YUV_BLANK = 0,
-    YUV_VISIBLE,
-    YUV_SHUTTER,
-    YUV_FLASH
-};
 
 enum VideoState : uint64_t
 {
@@ -176,11 +147,11 @@ enum VideoState : uint64_t
 bool init_display();
 bool deinit_display();
 
-void vid_setup_yuv_overlay (int width, int height);
+void vid_setup_yuv_overlay(int width, int height);
 // MAC : REMEMBER, vid_update_yuv_overlay() ONLY updates the YUV surface. The YUV texture is updated on vid_blit()
-int vid_update_yuv_overlay (uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane, int Ypitch, int Upitch, int Vpitch);
-int vid_update_yuv_texture (uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane, int Ypitch, int Upitch, int Vpitch);
-void vid_free_yuv_overlay ();
+int vid_update_yuv_overlay(uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane, int Ypitch, int Upitch, int Vpitch);
+int vid_update_yuv_texture(uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane, int Ypitch, int Upitch, int Vpitch);
+void vid_free_yuv_overlay();
 
 void vid_update_overlay_surface(SDL_Surface *tx);
 void vid_blit();
@@ -210,7 +181,6 @@ bool get_vulkan();
 bool get_fullscreen();
 void set_teardown();
 bool get_aux_bezel();
-bool get_video_resized();
 void set_opengl(bool value);
 void set_vulkan(bool value);
 void set_luma(bool, uint8_t);
@@ -220,7 +190,6 @@ void set_forcetop(bool value);
 void set_software_render(bool value);
 SDL_TextureAccess get_textureaccess();
 void set_textureaccess(SDL_TextureAccess value);
-void set_overlayscalemode(bool value);
 void set_grabmouse(bool value);
 void toggle_grabmouse();
 void toggle_bilinearscale();
@@ -236,8 +205,7 @@ void set_preserve_aspect_ratio(bool bEnabled);
 void set_scanlines(bool value);
 void set_shunt(uint8_t value);
 void set_alpha(uint8_t value);
-void set_yuv_blank(int value);
-void set_yuv_flash();
+void set_yuv_blank(int, uint8_t);
 int get_scalefactor();           // by RDG2010
 void set_scalefactor(int value); // by RDG2010
 void scalekeyboard(int value);
@@ -245,16 +213,12 @@ void reset_scalefactor(int, uint8_t, bool);
 void set_rotate_degrees(float fDegrees);
 void set_sboverlay_characterset(int value);
 void set_sboverlay_white(bool value);
-void set_window_title(char* value);
-void set_overlay_alpha(uint8_t value);
-void set_game_window(const char* value);
 Uint16 get_video_width();
 Uint16 get_viewport_width();
 Uint16 get_viewport_height();
 Uint16 get_video_height();
 void set_video_width(Uint16);
 void set_video_height(Uint16);
-void draw_srt(const char*, uint8_t, int);
 void draw_subtitle(const char *, uint8_t, bool);
 void vid_toggle_fullscreen();
 void vid_toggle_scanlines();
@@ -283,7 +247,6 @@ void set_display_screen(int value);
 void set_scoreboard_screen(int value);
 void set_fRotateDegrees(float fDegrees, bool);
 void set_yuv_scale(int value, uint8_t axis);
-void set_yuv_rect(float, float, float, float);
 void reset_yuv_rect();
 
 void set_legacy_overlay(bool);
@@ -292,8 +255,6 @@ uint64_t set_overlaybezel(bool, bool);
 void set_vertical_orientation(bool);
 
 bool draw_annunciator(int which);
-
-uint64_t get_bezelstatus();
 
 void set_queue_screenshot(bool bEnabled);
 

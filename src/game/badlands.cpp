@@ -37,6 +37,7 @@
 #include "../ldp-out/ldp.h"
 #include "../video/palette.h"
 #include "../video/led.h"
+#include "../scoreboard/usb_aux.h"
 #include "../sound/sound.h"
 
 ////////////////
@@ -62,8 +63,12 @@ badlands::badlands()
     cpu.irq_period[0]     = (1000.0 / 59.94);       // irq from strobe
     cpu.irq_period[1]     = (1000.0 / 8.0 / 59.94); // firq 8 times per vblank
     cpu.nmi_period        = (1000.0 / 59.94);       // nmi from vblank
+    cpu.timing_mode       = cpu::interupt_timer::CPU_TIMING_CYCLE_EXACT;
     cpu.mem = m_cpumem;
     cpu::add(&cpu); // add 6809 cpu
+
+    // Timed 6809 IRQ/FIRQ/NMI edges.
+    cpu::change_interleave(16);
 
     struct sound::chip soundchip;
 
@@ -83,6 +88,7 @@ badlands::badlands()
     shoot_led         = false;
     shoot_led_overlay = false;
     shoot_led_numlock = false;
+    shoot_led_usb     = false;
     m_shoot           = 0x0A;
     char_base         = 0x4000;
     charx_offset      = 6;
@@ -136,6 +142,32 @@ badlandp::badlandp()
     m_rom_list = badlandp_roms;
 }
 
+bool badlands::init()
+{
+    if (shoot_led_usb && !usb_aux::Init())
+    {
+        LOGW << "Badlands: USB aux output unavailable; continuing without external lamp";
+        shoot_led_usb = false;
+    }
+
+    cpu::init();
+    g_ldp->enable_external_vblank(true);
+
+    return true;
+}
+
+void badlands::shutdown()
+{
+    if (shoot_led_usb)
+    {
+        usb_aux::SendEvent(BADLANDS_SHOOT_LAMP, 0);
+        usb_aux::Shutdown();
+    }
+    g_ldp->enable_external_vblank(false);
+    game::shutdown();
+}
+
+
 void badlands::do_irq(unsigned int which_irq)
 {
     switch (which_irq) {
@@ -158,9 +190,7 @@ void badlands::do_irq(unsigned int which_irq)
 void badlands::do_nmi()
 {
     if (nmi_on) // jumps to 0xE7C9 on Badlands ROMs
-    {
         mc6809_nmi = 1;
-    }
 
     if (!yuv_on)
         if (palette::get_yuv_overlay_ready()) {
@@ -168,6 +198,7 @@ void badlands::do_nmi()
             yuv_on = true;
         }
 
+    g_ldp->external_vblank();
     blit(); // the NMI runs at the same period as the monitor vsync
 }
 
@@ -595,12 +626,17 @@ void badlands::set_preset(int preset)
     // -preset 0 = none
     // -preset 1 = overlay
     // -preset 2 = numlock led
+    // -preset 3 = external USB aux lamp (requires configured USB serial port)
 
     if (preset == 1) {
         shoot_led_overlay = true;
     } else if (preset == 2) {
         shoot_led_numlock = true;
         enable_leds(true);
+    } else if (preset == 3) {
+        shoot_led_usb = true;
+        shoot_led_overlay = shoot_led_numlock = false;
+        enable_leds(false);
     }
 }
 
@@ -614,6 +650,7 @@ void badlands::update_shoot_led(Uint8 value)
             } else if (shoot_led_numlock) {
                 change_led(true, false, false);
             }
+            if (shoot_led_usb) usb_aux::SendEvent(BADLANDS_SHOOT_LAMP, 1);
             ledstate = true;
         }
     } else {
@@ -623,6 +660,7 @@ void badlands::update_shoot_led(Uint8 value)
             } else if (shoot_led_numlock) {
                 change_led(false, false, false);
             }
+            if (shoot_led_usb) usb_aux::SendEvent(BADLANDS_SHOOT_LAMP, 0);
             ledstate = false;
         }
     }

@@ -62,7 +62,9 @@ enum {
     GAME_ACE,
     GAME_ACE91,
     GAME_CLIFF,
+    GAME_DL2E,
     GAME_GTG,
+    GAME_SDQ,
     GAME_SUPERD,
     GAME_THAYERS,
     GAME_ASTRON,
@@ -120,6 +122,7 @@ class game
     bool pre_init();
     virtual bool init();
     virtual void start();
+    void nvram_override(bool);
     void pre_shutdown();
 
     bool alt_commands = false;
@@ -231,6 +234,7 @@ class game
     virtual void set_preset(int);  // set up dip switches/rom names, etc with
                                    // prepared values
     virtual void set_version(int); // selects alternate rom revs, or whatever
+    virtual bool is_merlin() const { return false; } // merlin based game
     virtual bool set_bank(unsigned char, unsigned char); // set dip switch
                                                          // values
     virtual bool handle_cmdline_arg(const char *arg); // the cmd line will pass
@@ -335,6 +339,7 @@ class game
 
     const char *m_nvram_filename; // filename for nvram (only for DL2/SA91 for
                                   // now)
+    bool m_bank_override;
     Uint8 *m_nvram_begin;         // points to where our nvram begins
     Uint16 *m_EEPROM_9536_begin;  // points to the 9536 EEPROM for DL2/SA91
     bool m_EEPROM_9536;

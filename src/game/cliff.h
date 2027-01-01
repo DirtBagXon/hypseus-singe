@@ -86,20 +86,20 @@ class cliff : public game
 {
   public:
     cliff();
-    void reset();
-    void do_irq(unsigned int); // does an IRQ tick
-    void do_nmi();             // does an NMI tick
+    void reset() override;
+    void do_irq(unsigned int) override; // does an IRQ tick
+    void do_nmi() override;             // does an NMI tick
 #ifdef DEBUG
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
+    void cpu_mem_write(Uint16, Uint8) override; // memory write routine
 #endif
-    Uint8 port_read(Uint16 port);              // read from port
-    void port_write(Uint16 port, Uint8 value); // write to a port
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
-    void palette_calculate();
-    void repaint(); // function to repaint video
-    void patch_roms();
+    Uint8 port_read(Uint16 port) override;              // read from port
+    void port_write(Uint16 port, Uint8 value) override; // write to a port
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
+    void patch_roms() override;
 
   protected:
     char m_frame_str[FRAME_ARRAY_SIZE]; // current frame of laserdisc in string
@@ -148,11 +148,11 @@ class gtg : public cliff
   public:
     gtg();
     // bool load_roms();
-    Uint8 cpu_mem_read(Uint16 addr); // has memory hack for disc side detection
-    void set_preset(int val); // gets disc side from command line
-    void reset();
-    void patch_roms();
-    bool handle_cmdline_arg(const char *arg);
+    Uint8 cpu_mem_read(Uint16 addr) override; // has memory hack for disc side detection
+    void set_preset(int val) override; // gets disc side from command line
+    void reset() override;
+    void patch_roms() override;
+    bool handle_cmdline_arg(const char *arg) override;
 
   protected:
     int e1ba_accesscount; // for tracking frame/chapter reads

@@ -26,10 +26,20 @@
 
 #include <time.h>
 #include <cmath>
+#include <string>
+#include <plog/Log.h>
+
 #include "config.h"
 
 #include "singe.h"
 #include "singe/singe_interface.h"
+
+namespace video {
+	extern bool get_video_resized();
+	extern void set_video_width(Uint16);
+	extern void set_video_height(Uint16);
+	extern void draw_srt(const char*, uint8_t, int, bool);
+}
 
 // Win32 doesn't use strcasecmp, it uses stricmp (lame)
 #ifdef WIN32
@@ -43,15 +53,30 @@
 extern struct vldp_in_info g_local_info;
 extern const struct vldp_out_info *g_vldp_info;
 
+// For mult-game selection
+
+static bool g_selectActive = false;
+static uint8_t g_selectAction = 0;
+
 ////////////////////////////////////////////////////////////////////////////////
 
 typedef const struct singe_out_info *(*singeinitproc)(const struct singe_in_info *in_info);
 
-// pointer to all info SINGE PROXY gives to us
+// pointer to all info singeproxy gives to us
 const struct singe_out_info *g_pSingeOut = NULL;
 
-// info that we provide to the SINGE PROXY DLL
+// info that we provide to the singeproxy
 struct singe_in_info g_SingeIn;
+
+// Called by the singeproxy when a script changes its noldp dimensions.
+void singe_noldp_size(int width, int height)
+{
+    singe *instance = static_cast<singe *>(g_SingeIn.pSingeInstance);
+    if (instance) instance->set_noldp_size(width, height);
+}
+
+// Provide a no laserdisc mode via 'noldp'
+bool g_singe_noldp = false;
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -96,7 +121,6 @@ singe::singe() : m_pScoreboard(NULL)
     singe_yratio              = 0.0;
     singe_fvalue              = 0.0;
     singe_trace               = false;
-    singe_joymouse            = true;
 
     // by RDG2010
     m_game_type               = GAME_SINGE;
@@ -104,6 +128,28 @@ singe::singe() : m_pScoreboard(NULL)
 
     i_keyboard_escape         = SDLK_ESCAPE;
     i_keyboard_quit           = SWITCH_QUIT;
+
+}
+
+bool singe_set_noldp()
+{
+    if (g_singe_noldp) return true;
+
+    if (g_ldp) {
+        delete g_ldp;
+        g_ldp = NULL;
+    }
+
+    g_ldp = new fast_noldp();
+    if (!g_ldp || !g_ldp->pre_init()) {
+        delete g_ldp;
+        g_ldp = NULL;
+        LOGE << "Could not initialize LUA no-LDP backend!";
+        return false;
+    }
+
+    g_singe_noldp = true;
+    return true;
 }
 
 bool singe::init()
@@ -117,8 +163,6 @@ bool singe::init()
     // if pSingeInit is valid ...
     if (bSuccess)
     {
-        g_SingeIn.uVersion            = SINGE_INTERFACE_API_VERSION;
-        g_SingeIn.printline           = printline;
         g_SingeIn.set_quitflag        = set_quitflag;
         g_SingeIn.disable_audio1      = disable_audio1;
         g_SingeIn.disable_audio2      = disable_audio2;
@@ -138,6 +182,8 @@ bool singe::init()
         g_SingeIn.pre_stop            = pre_stop;
         g_SingeIn.set_search_blanking = set_search_blanking;
         g_SingeIn.set_skip_blanking   = set_skip_blanking;
+        g_SingeIn.framefile_restart   = framefile_restart;
+        g_SingeIn.get_framefile       = get_framefile;
         g_SingeIn.g_local_info        = &g_local_info;
         g_SingeIn.g_vldp_info         = g_vldp_info;
         g_SingeIn.get_video_height    = video::get_video_height;
@@ -183,7 +229,6 @@ bool singe::init()
         g_SingeIn.cfm_get_number_of_mice = gfm_number_of_mice;
 
         // Extended args
-        g_SingeIn.cfm_joymouse_enable    = gfm_joymouse_enable;
         g_SingeIn.cfm_get_xratio         = gfm_get_xratio;
         g_SingeIn.cfm_get_yratio         = gfm_get_yratio;
         g_SingeIn.cfm_get_fvalue         = gfm_get_fvalue;
@@ -209,53 +254,71 @@ bool singe::init()
         /*
         Why a wrapper?
 
-        Special case. We can't hook up the function on the Hypseus side (CFMs)
+        We can't hook up the function on the Hypseus side (CFMs)
         directly to the functions inside the singe class
         because their pointer types don't match.
+
         To do function callbacks you need to provide a static function.
         The wrapper function (GFMs) solve this problem.
-
         */
 
-        // Pointer to this very same class
-        // used by CFMs as a parameter on the DLL side
-        // to gain access to members of the class.
-        // Have a look at "sep_set_keyboard_mode(...."
-        // in singeproxy.cpp for details
         g_SingeIn.pSingeInstance = this;
+        g_SingeIn.select_altgame = singe::select_altgame;
 
-        // establish link betwixt singe proxy and us
         g_pSingeOut = pSingeInit(&g_SingeIn);
-
-        // version check
-        if (g_pSingeOut->uVersion != SINGE_INTERFACE_API_VERSION)
-        {
-            printline("Singe API version mismatch!  Something needs to be "
-                      "recompiled...");
-            bSuccess = false;
-        }
-    }
-
-    // if we're not using VLDP, then singe will segfault, so abort ...
-    if (g_vldp_info == NULL)
-    {
-        printerror("You must use VLDP when using Singe.");
-        bSuccess = false;
     }
 
     return bSuccess;
 }
 
+int singe::select_altgame(void *instance, const char **titles, int count)
+{
+    if (!instance || !titles || count <= 1) return 0;
+
+    singe *self = static_cast<singe *>(instance);
+    int selected = 0;
+
+    g_selectAction = 0;
+    g_selectActive = true;
+
+    while (!get_quitflag() && (g_singe_noldp || !g_vldp_info ||
+                                 g_vldp_info->status != STAT_PAUSED))
+    {
+        std::string banner = (titles[selected] && *titles[selected]) ?
+                              titles[selected] : "(untitled)";
+        video::draw_srt(banner.c_str(), 1, 48, false);
+        banner = "[START 1: Select]  -  [COIN 1: Next]";
+        video::draw_srt(banner.c_str(), 1, 95, true);
+        self->blit();
+        SDL_check_input();
+        g_ldp->think_delay(10);
+
+        if (g_selectAction == 1)
+            break;
+        if (g_selectAction == 2)
+        {
+            selected = (selected + 1) % count;
+            g_selectAction = 0;
+        }
+    }
+
+    g_selectActive = false;
+    video::draw_srt("-", 2, -1, false);
+    self->blit();
+
+    return get_quitflag() ? -1 : selected;
+}
+
 void singe::start()
 {
-    char s1[100];
     int intReturn = 0;
-    snprintf(s1, sizeof(s1), "Starting Singe version: %s", show_version().c_str());
-    printline(s1);
+    LOGI << "Starting Singe version: " <<  show_version().c_str();
 
     m_vid_w = g_SingeIn.get_video_width();
     m_vid_h = g_SingeIn.get_video_height();
-    if (g_game->get_manymouse()) singe_joymouse = false;
+
+    if (g_game->get_manymouse()) set_axis_mode(false);
+    if (g_vldp_info) m_uDiscFPKS = g_vldp_info->uFpks;
 
     g_pSingeOut->sep_set_surface(m_video_overlay_width, m_video_overlay_height);
     g_pSingeOut->sep_set_static_pointers(&m_disc_fps, &m_uDiscFPKS);
@@ -264,9 +327,12 @@ void singe::start()
     if (m_zlua) g_pSingeOut->sep_rom_compressed();
     g_pSingeOut->sep_altgame(m_zipAltName.c_str());
 
-    g_pSingeOut->sep_minseek(g_ldp->get_min_seek_delay() >> 4);
-    g_ldp->set_seek_frames_per_ms(0);
-    g_ldp->set_min_seek_delay(0);
+    if (!g_singe_noldp)
+    {
+        g_pSingeOut->sep_minseek(g_ldp->get_min_seek_delay() >> 4);
+        g_ldp->set_seek_frames_per_ms(0);
+        g_ldp->set_min_seek_delay(0);
+    }
 
     switch (m_upgrade_overlay)
     {
@@ -283,6 +349,12 @@ void singe::start()
 
     g_pSingeOut->sep_startup(m_strGameScript.c_str());
 
+    if (!g_vldp_info && !g_singe_noldp && !get_quitflag()) {
+        LOGE << "You must use vldp mode with a framefile or call hypseusSetNoLDP(true) "
+             << "at the beginning of your LUA startup script.";
+        set_quitflag();
+    }
+
     // if singe didn't get an error during startup...
     if (!get_quitflag())
     {
@@ -294,9 +366,6 @@ void singe::start()
             {
                 m_video_overlay_needs_update = true;
             }
-
-            if (g_js.jrelx | g_js.jrely)
-                ProcessJoyStruct();
 
             blit();
             SDL_check_input();
@@ -330,27 +399,15 @@ void singe::shutdown()
 
 void singe::input_enable(Uint8 input, Sint8 mouseID)
 {
-    if (singe_joymouse)
+    if (g_selectActive)
     {
-        switch (input)
-        {
-        case SWITCH_UP:
-           g_js.ypos = -abs(g_js.slide);
-           g_js.jrely--;
-           break;
-        case SWITCH_DOWN:
-           g_js.ypos = g_js.slide;
-           g_js.jrely++;
-           break;
-        case SWITCH_LEFT:
-           g_js.xpos = -abs(g_js.slide);
-           g_js.jrelx--;
-           break;
-        case SWITCH_RIGHT:
-           g_js.xpos = g_js.slide;
-           g_js.jrelx++;
-           break;
-        }
+        if (input == SWITCH_START1)
+            g_selectAction = 1;
+        else if (input == SWITCH_COIN1)
+            g_selectAction = 2;
+        else if (input == SWITCH_QUIT)
+            set_quitflag();
+        return;
     }
 
     if (g_pSingeOut) // by RDG2010
@@ -359,22 +416,7 @@ void singe::input_enable(Uint8 input, Sint8 mouseID)
 
 void singe::input_disable(Uint8 input, Sint8 mouseID)
 {
-    if (singe_joymouse)
-    {
-        switch (input)
-        {
-        case SWITCH_UP:
-        case SWITCH_DOWN:
-           g_js.ypos = 0;
-           g_js.jrely = 0;
-           break;
-        case SWITCH_LEFT:
-        case SWITCH_RIGHT:
-           g_js.xpos = 0;
-           g_js.jrelx = 0;
-           break;
-        }
-    }
+    if (g_selectActive) return;
 
     if (g_pSingeOut) // by RDG2010
         g_pSingeOut->sep_call_lua("onInputReleased", "ii", input, mouseID);
@@ -384,20 +426,6 @@ void singe::OnMouseMotion(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mo
 {
     if (g_pSingeOut)
         g_pSingeOut->sep_do_mouse_move(x, y, xrel, yrel, mouseID);
-}
-
-void singe::ProcessJoyStruct()
-{
-    g_js.xmov += g_js.xpos;
-    g_js.ymov += g_js.ypos;
-
-    if (g_js.xmov < 0) { g_js.xmov = 0; g_js.jrelx = 0; }
-    else if (g_js.xmov > m_vid_w) { g_js.xmov = m_vid_w; g_js.jrelx = 0; }
-
-    if (g_js.ymov < 0) { g_js.ymov = 0; g_js.jrely = 0; }
-    else if (g_js.ymov > m_vid_h) { g_js.ymov = m_vid_h; g_js.jrely = 0; }
-
-    g_pSingeOut->sep_do_mouse_move(g_js.xmov, g_js.ymov, g_js.jrelx, g_js.jrely, NOMOUSE);
 }
 
 // game-specific command line arguments handled here
@@ -415,6 +443,7 @@ bool singe::handle_cmdline_arg(const char *arg)
         g_game->set_overlay_upgrade(GAME_OVERLAY_UPGRADE, true);
         g_game->set_dynamic_overlay(true);
         m_upgrade_overlay |= (1 << 0);
+        set_axis_mode(true);
         bInit = true;
     }
 
@@ -467,11 +496,6 @@ bool singe::handle_cmdline_arg(const char *arg)
         }
 
         if (bResult) m_zipAltName = s;
-    }
-    else if (strcasecmp(arg, "-blend_sprites") == 0)
-    {
-        printline("Obsolete argument supplied, ignoring...");
-        bResult = true;
     }
     else if (strcasecmp(arg, "-espath") == 0 || strcasecmp(arg, "-retropath") == 0)
     {
@@ -586,41 +610,21 @@ bool singe::handle_cmdline_arg(const char *arg)
         else
             printerror("SINGE: -fvalue <value> out of range");
     }
-    else if (strcasecmp(arg, "-nojoymouse") == 0)
-    {
-        printline("Disabling Singe Joystick mouse actions...");
-        singe_joymouse = false;
-        bResult = true;
-    }
     else if (strcasecmp(arg, "-enable_trace") == 0)
     {
         singe_trace = bResult = true;
-    }
-    else if (strcasecmp(arg, "-js_range") == 0)
-    {
-        get_next_word(s, sizeof(s));
-        i = atoi(s);
-
-        if ((i > 0) && (i <= 20))
-        {
-            g_js.slide = i;
-            bResult = true;
-        }
-        else
-        {
-            printerror("SINGE: js_range out of scope: <1-20>");
-        }
     }
     return bResult;
 }
 
 void singe::palette_calculate()
 {
+    // This is only used for -8bit overlay
     if (m_upgrade_overlay != 0) return;
 
     SDL_Color temp_color;
 
-    temp_color.a = 0; // Eliminates a warning.
+    temp_color.a = 0;
 
     // go through all colors and compute the palette
     // (start at 2 because 0 and 1 are a special case)
@@ -643,7 +647,38 @@ void singe::palette_calculate()
     palette::set_color(0, temp_color);
 }
 
-// redraws video
+bool singe::set_noldp_size(int width, int height)
+{
+    if (video::get_video_resized()) return false;
+
+    if (!g_singe_noldp || std::min(SINGE_WINDOW_MAX, std::max(SINGE_WINDOW_MIN, width)) != width ||
+            std::min(SINGE_WINDOW_MAX, std::max(SINGE_WINDOW_MIN, height)) != height)
+        return false;
+
+    if (static_cast<Uint32>(width) == m_video_overlay_width &&
+        static_cast<Uint32>(height) == m_video_overlay_height)
+        return true;
+
+    video::set_video_width(static_cast<Uint16>(width));
+    video::set_video_height(static_cast<Uint16>(height));
+
+    m_video_overlay_width = static_cast<Uint32>(width);
+    m_video_overlay_height = static_cast<Uint32>(height);
+
+    shutdown_video();
+    if (!init_video())
+    {
+        LOGE << "noldpSetSize: failed to recreate video overlay";
+        set_quitflag();
+        return false;
+    }
+
+    if (g_pSingeOut && g_pSingeOut->sep_set_surface)
+        g_pSingeOut->sep_set_surface(width, height);
+
+    return true;
+}
+
 void singe::repaint()
 {
 
@@ -653,8 +688,8 @@ void singe::repaint()
     switch(m_overlay_size)
     {
     case SINGE_OVERLAY_FULL:
-       cur_w = g_ldp->get_discvideo_width();
-       cur_h = g_ldp->get_discvideo_height();
+       cur_w = g_singe_noldp ? m_video_overlay_width : g_ldp->get_discvideo_width();
+       cur_h = g_singe_noldp ? m_video_overlay_height : g_ldp->get_discvideo_height();
        break;
     case SINGE_OVERLAY_NONSQUARE:
        cur_w = SINGE_OVERLAY_NONSQUARE_W;
@@ -665,8 +700,8 @@ void singe::repaint()
        cur_h = m_custom_overlay_h;
        break;
     default:
-       cur_w = g_ldp->get_discvideo_width()  >> 1;
-       cur_h = g_ldp->get_discvideo_height() >> 1;
+       cur_w = g_singe_noldp ? m_video_overlay_width : (g_ldp->get_discvideo_width()  >> 1);
+       cur_h = g_singe_noldp ? m_video_overlay_height : (g_ldp->get_discvideo_height() >> 1);
        break;
     }
 
@@ -675,7 +710,21 @@ void singe::repaint()
     // then reallocate the video overlay buffer
     if ((cur_w != m_video_overlay_width) || (cur_h != m_video_overlay_height))
     {
-        if (g_ldp->lock_overlay(1000))
+        if (g_singe_noldp)
+        {
+            // No laserdisc overlay exists to lock in noldp mode.
+            m_video_overlay_width  = cur_w;
+            m_video_overlay_height = cur_h;
+            shutdown_video();
+            if (!init_video())
+            {
+                LOGE << "Fatal Error, trying to re-create the surface failed!";
+                set_quitflag();
+                return;
+            }
+            g_pSingeOut->sep_set_surface(m_video_overlay_width, m_video_overlay_height);
+        }
+        else if (g_ldp->lock_overlay(1000))
         {
             m_video_overlay_width  = cur_w;
             m_video_overlay_height = cur_h;
@@ -683,7 +732,7 @@ void singe::repaint()
             shutdown_video();
             if (!init_video())
             {
-                printline("Fatal Error, trying to re-create the surface failed!");
+                LOGE << "Fatal Error, trying to re-create the surface failed!";
                 set_quitflag();
             }
             g_pSingeOut->sep_set_surface(m_video_overlay_width, m_video_overlay_height);
@@ -691,8 +740,7 @@ void singe::repaint()
         }
         else
         {
-            g_pSingeOut->sep_print(
-                "Timed out trying to get a lock on the yuv overlay");
+            LOGE << "Timed out trying to get a lock on the yuv overlay";
             return;
         }
     } // end if dimensions are incorrect
@@ -757,9 +805,9 @@ exit:
     g_pSingeOut->sep_do_blit(m_video_overlay[m_active_video_overlay]);
 }
 
-void singe::set_last_error(const char *cpszErrMsg)
+void singe::set_last_error(const char *message)
 {
-    printline(cpszErrMsg);
+    LOGE << (message ? message : "(null)");
 }
 
 // by RDG2010
@@ -770,8 +818,6 @@ void singe::set_keyboard_mode(int thisVal)
     else
         i_keyboard_mode = thisVal;
 }
-
-void singe::joymouse_enable(bool bEnable) { singe_joymouse = bEnable; }
 
 double singe::get_xratio() { return singe_xratio; }
 double singe::get_yratio() { return singe_yratio; }
@@ -889,7 +935,7 @@ void singe::enableFullAlpha()
 {
     if (m_upgrade_overlay & (1 << 0))
     {
-        printline("Enabling a full alpha range in the overlay.");
+        LOGI << "Enabling a full alpha range in the overlay.";
         m_upgrade_overlay = (m_upgrade_overlay & ~(1 << 0)) | (1 << 1);
         g_game->set_overlay_upgrade(GAME_OVERLAY_ALPHA, true);
     }
@@ -1024,7 +1070,7 @@ void singe::process_keyup(SDL_Keycode key, int keydefs[][2])
         }
         else if ((int)key == keydefs[SWITCH_SCREENSHOT][0])
 	{
-            printline("Screenshot requested!");
+            LOGI << "Screenshot requested!";
             video::set_queue_screenshot(true);
 
         }

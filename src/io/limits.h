@@ -23,12 +23,14 @@
 #ifndef io_limits_h
 #define io_limits_h
 
-#define MAX_MICE 16
+#define MAX_MICE 8
 #define AXIS_COUNT 6
 #define MAX_AXIS 32767
 #define MIN_AXIS -32768
+#define GAMEPAD_WAD 100
 #define MOUSE_BUTTONS 3
 #define MAX_GAMECONTROLLER 8
 #define MAX_CONTROLLERCONFIG 2
+#define MAX_TRACT (MAX_MICE << 1)
 
 #endif

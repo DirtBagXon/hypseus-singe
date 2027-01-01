@@ -75,20 +75,20 @@ class laireuro : public game
 {
   public:
     laireuro();
-    void reset();
-    void do_irq(Uint32);
-    void do_nmi();
-    Uint8 cpu_mem_read(Uint16);
-    void cpu_mem_write(Uint16, Uint8);
-    Uint8 port_read(Uint16);
-    void port_write(Uint16, Uint8);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void palette_calculate();
-    void repaint();
-    void set_version(int);
-    void set_preset(int);
-    bool set_bank(Uint8, Uint8);
+    void reset() override;
+    void do_irq(Uint32) override;
+    void do_nmi() override;
+    Uint8 cpu_mem_read(Uint16) override;
+    void cpu_mem_write(Uint16, Uint8) override;
+    Uint8 port_read(Uint16) override;
+    void port_write(Uint16, Uint8) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void palette_calculate() override;
+    void repaint() override;
+    void set_version(int) override;
+    void set_preset(int) override;
+    bool set_bank(Uint8, Uint8) override;
 
   protected:
     bool m_splash;

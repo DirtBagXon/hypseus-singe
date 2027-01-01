@@ -97,26 +97,6 @@ using namespace std;
 
 const char *get_hypseus_version() { return hypseus_VERSION; }
 
-unsigned char get_filename(char *s, unsigned char n)
-// prepares a filename using any wildcards we may have
-// returns filename in s
-// returns 1 if this filename contains wild characters
-// returns 0 if this filename does not contain any wild characters
-{
-
-    unsigned int i       = 0;
-    unsigned char result = 0;
-
-    for (i = 0; i < strlen(s); i++) {
-        if (s[i] == '+') {
-            result = 1;
-            s[i]   = (char)(n + 0x30); // convert wildcard to number
-        }
-    }
-
-    return (result);
-}
-
 // sets the quit flag
 void set_quitflag() { quitflag = 1; }
 
@@ -155,6 +135,14 @@ void set_cur_dir(const char *exe_loc)
 // the main function for both Windows and Linux <grin>
 int main(int argc, char **argv)
 {
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && SDL_strcasecmp(argv[i], "-apiversion") == 0) {
+            std::fwrite(hypseus_VERSION, 1, sizeof(hypseus_VERSION) - 1, stdout);
+            std::fflush(stdout);
+            return 0;
+        }
+    }
+
     int result_code = 1; // assume an error unless we find otherwise
 
     set_cur_dir(argv[0]); // set active directory
@@ -191,7 +179,7 @@ int main(int argc, char **argv)
         // MAC : we also have to wait after the command line is parsed before
         // knowing if we want loging or not.
         if (!log_was_disabled)
-            reset_logfile(argc, argv);
+            reset_logfile();
 
         // if the display initialized properly
         // MAC: init_display() call moved to the sdl_video_run thread: it's now
@@ -215,8 +203,17 @@ int main(int argc, char **argv)
                             // VLDP is initialized
                             SDL_Delay(1000);
 
-                            // if the laserdisc player was initialized properly
-                            if (g_ldp->pre_init()) {
+                            // Singe may request no-LDP mode from its Lua startup
+                            // script.  In that case we must allow the script to
+                            // run even when the initial VLDP setup (for example,
+                            // because no framefile was supplied) fails.  The
+                            // Lua API replaces the failed VLDP backend with
+                            // fast_noldp before the game loop starts.
+                            const bool ldp_ready = g_ldp->pre_init();
+                            const bool singe_can_defer_ldp =
+                                g_game->get_game_type() == GAME_SINGE;
+
+                            if (ldp_ready || singe_can_defer_ldp) {
                                 if (g_game->pre_init()) // initialize all cpu's
                                 {
                                     LOGD << "Booting ROM ...";
@@ -323,9 +320,8 @@ void set_scoreboard_port(unsigned int value) { rsb_port = value; }
 
 unsigned int get_scoreboard_port() { return (rsb_port); }
 
-void reset_logfile(int argc, char **argv)
+void reset_logfile()
 {
-    int i = 0;
     string str;
     char logname[64];
 
@@ -335,31 +331,9 @@ void reset_logfile(int argc, char **argv)
     plog::init(LOGLEVEL, &consoleAppender).addAppender(&fileAppender);
 
     LOGI << "Version " << get_hypseus_version();
-    for (i = 0; i < argc; i++) {
-        str = str + argv[i] + " ";
-    }
-    LOGI << "Command line: " << str;
+    LOGI << "Command line: " << get_actual_command_line();
     LOGI << "CPU : " << get_cpu_name() << " || Mem : " << get_sys_mem() << " megs";
     LOGI << "OS : " << get_os_description() << " || Video : " << get_video_description();
-    LOGI << "RGB2YUV Function: "
-#ifdef USE_MMX
-    << "MMX";
-#else
-    << "C";
-#endif
-    LOGI << "Line Blending Function: "
-#ifdef USE_MMX
-    << "MMX";
-#else
-    << "C";
-#endif // blend MMX
-
-    LOGI << "Audio Mixing Function: "
-#ifdef USE_MMX
-    << "MMX";
-#else
-    << "C";
-#endif // blend MMX
 }
 
 // added by JFA for -idleexit

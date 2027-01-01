@@ -40,17 +40,19 @@ class badlands : public game
 {
   public:
     badlands();
-    void do_nmi();                                // does an NMI tick
-    void do_irq(unsigned int);                    // does an IRQ/FIRQ tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    void reset();
-    void set_preset(int);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
-    void palette_calculate();
-    void repaint(); // function to repaint video
+    bool init() override;
+    void shutdown() override;
+    void do_nmi() override;                       // does an NMI tick
+    void do_irq(unsigned int) override;           // does an IRQ/FIRQ tick
+    Uint8 cpu_mem_read(Uint16 addr)  override;    // memory read routine
+    void cpu_mem_write(Uint16, Uint8)  override;  // memory write routine
+    void reset() override;
+    void set_preset(int) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
 
   protected:
     void update_shoot_led(Uint8);
@@ -63,6 +65,7 @@ class badlands : public game
     void draw_shoot();
     bool shoot_led_overlay;
     bool shoot_led_numlock;
+    bool shoot_led_usb;
     bool shoot_led;
     bool firq_on;
     bool irq_on;
@@ -81,7 +84,7 @@ class badlandp : public badlands
 {
   public:
     badlandp();
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    bool handle_cmdline_arg(const char *arg);
+    Uint8 cpu_mem_read(Uint16 addr) override;              // memory read routine
+    void cpu_mem_write(Uint16 addr, Uint8 value) override; // memory write routine
+    bool handle_cmdline_arg(const char *arg) override;
 };

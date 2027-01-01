@@ -50,20 +50,20 @@ class mach3 : public game
 {
   public:
     mach3();
-    void do_irq(unsigned int); // does an IRQ tick
-    void do_nmi();
-    Uint8 cpu_mem_read(Uint32 addr);
-    void cpu_mem_write(Uint32 addr, Uint8 value);
-    Uint8 cpu_mem_read(Uint16 addr);
-    void cpu_mem_write(Uint16 addr, Uint8 value);
-    Uint8 port_read(Uint16);
-    void port_write(Uint16, Uint8);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
+    void do_irq(unsigned int) override; // does an IRQ tick
+    void do_nmi() override;
+    Uint8 cpu_mem_read(Uint32 addr) override;
+    void cpu_mem_write(Uint32 addr, Uint8 value) override;
+    Uint8 cpu_mem_read(Uint16 addr) override;
+    void cpu_mem_write(Uint16 addr, Uint8 value) override;
+    Uint8 port_read(Uint16) override;
+    void port_write(Uint16, Uint8) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
     //	void set_version(int);
     //	bool handle_cmdline_arg(const char *arg);
-    void patch_roms();
+    void patch_roms() override;
     Uint8 character[0x2000]; // character gfx ROM (8KB)
     Uint8 sprite[0x10000]; // sprite gfx ROM (64KB for UVT, 32KB for MACH3)
     Uint8 m_cpumem2[0x10000]; // memory space for first 6502
@@ -82,8 +82,8 @@ class mach3 : public game
     int m_signal_loss_counter; // to fool the ROM into thinking that the PR-8210
                                // is losing signal during seeks
 
-    void palette_calculate();
-    void repaint(); // function to repaint video
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
 
     // these are separated into methods because the order/priority can change:
     void draw_characters();
@@ -127,8 +127,8 @@ class cobram3 : public mach3
 {
   public:
     cobram3();
-    void patch_roms();
-    void repaint();
+    void patch_roms() override;
+    void repaint() override;
 };
 
 #endif

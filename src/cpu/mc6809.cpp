@@ -224,17 +224,41 @@ static void *timer_data;
 
 static unsigned char fetch_buffer[MC6809_FETCH_BUFFER_SIZE];
 
-/* le caractère 8-bit du MC6809 impose l'utilisation de char
-   pour la manipulation des opcodes qui sont des octets signés */
-static signed char *op;
+/* Instruction bytes are unsigned; signed displacements are decoded explicitly. */
+static unsigned char *op;
+
+static inline int signed_byte(unsigned char value)
+{
+    return (value & 0x80) ? static_cast<int>(value) - 256
+                          : static_cast<int>(value);
+}
+
+static inline int signed_word(unsigned char high, unsigned char low)
+{
+    const unsigned int value =
+        (static_cast<unsigned int>(high) << 8) |
+        static_cast<unsigned int>(low);
+    return (value & 0x8000) ? static_cast<int>(value) - 65536
+                             : static_cast<int>(value);
+}
 static int ad;
 static int *regist[4], *exreg[16];
 static int illegal_instruction_flag;
 
 /* variables d'état du MC6809 */
 static mc6809_clock_t cpu_clock, cpu_timer;
+static mc6809_clock_t execute_start_clock;
 static int pc,xr,yr,ur,sr,ar,br,dp;
 static int res,m1,m2,sign,ovfl,h1,h2,ccrest;
+
+/*
+ * The 6809 does not execute another opcode after SYNC/CWAI until the
+ * corresponding interrupt condition is met.  The original core had both
+ * instructions as stubs, which meant a polling loop could run straight
+ * through an interrupt boundary instead of waiting for the line transition.
+ */
+static bool sync_wait;
+static bool cwai_wait;
 
 
 /*************************************************/
@@ -289,8 +313,8 @@ static int immedl()
 
 static int indxp()
 	{
-		int    *x=regist[((*op)&0x60)>>5];
-		int    k;
+	int    *x=regist[((*op)&0x60)>>5];
+	int    k;
 	k=*x;
 	*x=((*x)+1)&0xffff;
         cpu_clock+=2;
@@ -299,8 +323,8 @@ static int indxp()
 
 static int indxpp()
 	{
-		int    *x=regist[((*op)&0x60)>>5];
-		int    k;
+	int    *x=regist[((*op)&0x60)>>5];
+	int    k;
 	k=*x;
 	*x=((*x)+2)&0xffff;
         cpu_clock+=3;
@@ -309,7 +333,7 @@ static int indxpp()
 
 static int indmx()
 	{
-		int    *x=regist[((*op)&0x60)>>5];
+	int    *x=regist[((*op)&0x60)>>5];
 	*x=((*x)-1)&0xffff;
         cpu_clock+=2;
 	return *x;
@@ -317,7 +341,7 @@ static int indmx()
 
 static int indmmx()
 	{
-		int    *x=regist[((*op)&0x60)>>5];
+	int    *x=regist[((*op)&0x60)>>5];
 	*x=((*x)-2)&0xffff;
         cpu_clock+=3;
 	return *x;
@@ -330,14 +354,14 @@ static int indx()
 
 static int indax()
 	{
-		char    a=ar;
+        const int a = signed_byte(static_cast<unsigned char>(ar & 0xff));
         cpu_clock++;
         return ((*(regist[((*op)&0x60)>>5]))+a)&0xffff;
 	}
 
 static int indbx()
 	{
-		char    b=br;
+        const int b = signed_byte(static_cast<unsigned char>(br & 0xff));
         cpu_clock++;
         return ((*(regist[((*op)&0x60)>>5]))+b)&0xffff;
 	}
@@ -349,7 +373,7 @@ static int inder()
 
 static int ind1x()
 	{
-		char    del=op[1];
+        const int del = signed_byte(op[1]);
         pc++;pc&=0xffff;
         cpu_clock++;
         return ((*(regist[((*op)&0x60)>>5]))+del)&0xffff;
@@ -357,7 +381,7 @@ static int ind1x()
 
 static int ind2x()
 	{
-		int     del=((op[1]&255)<<8)+(op[2]&255);
+        int     del=((op[1]&255)<<8)+(op[2]&255);
         pc+=2;pc&=0xffff;
         cpu_clock+=4;
         return ((*(regist[((*op)&0x60)>>5]))+del)&0xffff;
@@ -365,14 +389,14 @@ static int ind2x()
 
 static int inddx()
 	{
-		int     del=(ar<<8)+br;
+        int     del=(ar<<8)+br;
         cpu_clock+=4;
         return ((*(regist[((*op)&0x60)>>5]))+del)&0xffff;
 	}
 
 static int ind1p()
 	{
-		char    del=op[1];
+        const int del = signed_byte(op[1]);
         pc++;pc&=0xffff;
         cpu_clock++;
         return (pc+del)&0xffff;
@@ -380,7 +404,7 @@ static int ind1p()
 
 static int ind2p()
 	{
-		int     del=((op[1]&255)<<8)+(op[2]&255);
+        int     del=((op[1]&255)<<8)+(op[2]&255);
         pc+=2;pc&=0xffff;
         cpu_clock+=5;
         return (pc+del)&0xffff;
@@ -455,8 +479,8 @@ static void what()
 
 static void negm()             /* H?NxZxVxCx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=val; m2=-val;                /* bit V */
 	StoreByte(k,(val=-val)&255);
@@ -465,8 +489,8 @@ static void negm()             /* H?NxZxVxCx */
 
 static void comm()             /* NxZxV0C1 */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=~m2;
 	StoreByte(k,val=(~val)&255);
@@ -476,8 +500,8 @@ static void comm()             /* NxZxV0C1 */
 
 static void lsrm()             /* N0ZxCx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	res=(val&1)<<8; /* bit C */
 	StoreByte(k,val>>=1);
@@ -487,8 +511,8 @@ static void lsrm()             /* N0ZxCx */
 
 static void rorm()             /* NxZxCx */
 	{
-		int    k;
-		int     val,i;
+	int    k;
+	int     val,i;
 	i=val=LoadByte(k=(*adresc[ad])());
 	StoreByte(k,val=(val|(res&0x100))>>1);
 	sign=val;
@@ -497,8 +521,8 @@ static void rorm()             /* NxZxCx */
 
 static void asrm()             /* H?NxZxCx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	res=(val&1)<<8;
 	StoreByte(k,val=(val>>1)|(val&0x80));
@@ -508,8 +532,8 @@ static void asrm()             /* H?NxZxCx */
 
 static void aslm()             /* H?NxZxVxCx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=m2=val;
 	StoreByte(k,val<<=1);
@@ -518,8 +542,8 @@ static void aslm()             /* H?NxZxVxCx */
 
 static void rolm()             /* NxZxVxCx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=m2=val;
 	StoreByte(k,val=(val<<1)|((res&0x100)>>8) );
@@ -528,8 +552,8 @@ static void rolm()             /* NxZxVxCx */
 
 static void decm()             /* NxZxVx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=val; m2=0x80;
 	StoreByte(k,--val);
@@ -539,8 +563,8 @@ static void decm()             /* NxZxVx */
 
 static void incm()             /* NxZxVx */
 	{
-		int    k;
-		int     val;
+	int    k;
+	int     val;
 	val=LoadByte(k=(*adresc[ad])());
 	m1=val; m2=0;
 	StoreByte(k,++val);
@@ -550,7 +574,7 @@ static void incm()             /* NxZxVx */
 
 static void tstm()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=~m2;
 	sign=val;
@@ -564,7 +588,7 @@ static void jmpm()
 
 static void jsrm()
 	{
-		int k;
+	int k;
 	k=(*adresl[ad])();
 	sr=(sr-2)&0xffff;
 	StoreWord(sr,pc);
@@ -582,26 +606,26 @@ static void nopm()
 	{
 	}
 
-static void synm()
+static void synm() /* four base cycles for SYNC charged by the opcode table. */
 	{
-        /* non supporté */
-        }
+	sync_wait = true;
+	}
 
 static void lbra()
 	{
-	pc=(pc+((*op)<<8)+(op[1]&255))&0xffff;
+	pc = (pc + signed_word(op[0], op[1])) & 0xffff;
 	}
 
 static void lbsr()
 	{
 	sr=(sr-2)&0xffff;
 	StoreWord(sr,pc);
-	pc=(pc+((*op)<<8)+(op[1]&255))&0xffff;
+	pc = (pc + signed_word(op[0], op[1])) & 0xffff;
 	}
 
 static void daam()     /* NxZxV?Cx */
 	{
-		int     i=ar+(res&0x100);
+	int     i=ar+(res&0x100);
 	if (((ar&15)>9)||((h1&15)+(h2&15)>15)) i+=6;
   if (i>0x99) i+=0x60;
 	res=sign=i;
@@ -629,9 +653,9 @@ static void sexm()     /* NxZx */
 
 static void exgm()
 	{
-		int    k,l;
-		int     o1,o2;
-		int    *p,*q;
+	int    k,l;
+	int     o1,o2;
+	int    *p,*q;
 
 	o1=((*op)&0xf0)>>4;
 	o2=(*op)&15;
@@ -664,9 +688,9 @@ static void exgm()
 
 static void tfrm()
 	{
-		int    k;
-		int     o1,o2;
-		int    *p,*q;
+	int    k;
+	int     o1,o2;
+	int    *p,*q;
 
 	o1=((*op)&0xf0)>>4;
 	o2=(*op)&15;
@@ -684,7 +708,7 @@ static void tfrm()
 
 static void bras()
 	{
-	pc+=op[0];
+	pc += signed_byte(op[0]);
 	}
 static void brns()
 	{
@@ -692,67 +716,67 @@ static void brns()
 
 static void bhis()     /* c|z=0 */
 	{
-	if ((!(res&0x100))&&(res&0xff)) pc+=op[0];
+	if ((!(res&0x100))&&(res&0xff)) pc += signed_byte(op[0]);
 	}
 static void blss()     /* c|z=1 */
 	{
-	if ((res&0x100)||(!(res&0xff))) pc+=op[0];
+	if ((res&0x100)||(!(res&0xff))) pc += signed_byte(op[0]);
 	}
 
 static void bccs()     /* c=0 */
 	{
-	if (!(res&0x100)) pc+=op[0];
+	if (!(res&0x100)) pc += signed_byte(op[0]);
 	}
 static void blos()     /* c=1 */
 	{
-	if (res&0x100) pc+=op[0];
+	if (res&0x100) pc += signed_byte(op[0]);
 	}
 
 static void bnes()     /* z=0 */
 	{
-	if (res&0xff) pc+=op[0];
+	if (res&0xff) pc += signed_byte(op[0]);
 	}
 static void beqs()     /* z=1 */
 	{
-	if (!(res&0xff)) pc+=op[0];
+	if (!(res&0xff)) pc += signed_byte(op[0]);
 	}
 
 static void bvcs()     /* v=0 */
 	{
-	if ( ((m1^m2)&0x80)||(!((m1^ovfl)&0x80)) ) pc+=op[0];
+	if ( ((m1^m2)&0x80)||(!((m1^ovfl)&0x80)) ) pc += signed_byte(op[0]);
 	}
 static void bvss()     /* v=1 */
 	{
-	if ( (!((m1^m2)&0x80))&&((m1^ovfl)&0x80) ) pc+=op[0];
+	if ( (!((m1^m2)&0x80))&&((m1^ovfl)&0x80) ) pc += signed_byte(op[0]);
 	}
 
 static void bpls()     /* n=0 */
 	{
-	if (!(sign&0x80)) pc+=op[0];
+	if (!(sign&0x80)) pc += signed_byte(op[0]);
 	}
 static void bmis()     /* n=1 */
 	{
-	if (sign&0x80) pc+=op[0];
+	if (sign&0x80) pc += signed_byte(op[0]);
 	}
 
 static void bges()     /* n^v=0 */
 	{
-	if (!((sign^((~(m1^m2))&(m1^ovfl)))&0x80)) pc+=op[0];
+	if (!((sign^((~(m1^m2))&(m1^ovfl)))&0x80)) pc += signed_byte(op[0]);
 	}
 static void blts()     /* n^v=1 */
 	{
-	if ((sign^((~(m1^m2))&(m1^ovfl)))&0x80) pc+=op[0];
+	if ((sign^((~(m1^m2))&(m1^ovfl)))&0x80) pc += signed_byte(op[0]);
 	}
 
 static void bgts()     /* z|(n^v)=0 */
 	{
 	if ( (res&0xff)
-	   &&(!((sign^((~(m1^m2))&(m1^ovfl)))&0x80)) ) pc+=op[0];
+	   &&(!((sign^((~(m1^m2))&(m1^ovfl)))&0x80)) ) pc += signed_byte(op[0]);
 	}
 static void bles()     /* z|(n^v)=1 */
 	{
 	if ( (!(res&0xff))
-	   ||((sign^((~(m1^m2))&(m1^ovfl)))&0x80) ) pc+=op[0];
+	   ||((sign^((~(m1^m2))&(m1^ovfl)))&0x80) ) pc += signed_byte(op[0]);
 	}
 
 
@@ -822,6 +846,14 @@ static void pshsr(int i)
 			}
 	}
 
+/* CWAI's base timing already includes the state-save bus cycles. */
+static void pshsr_no_timing(int i)
+	{
+	const mc6809_clock_t saved_clock = cpu_clock;
+	pshsr(i);
+	cpu_clock = saved_clock;
+	}
+
 static void pshs()
 	{
 	pshsr(*op);
@@ -878,7 +910,7 @@ static void puls()
 
 static void pshu()
 	{
-		int     i=*op;
+	int     i=*op;
 
 	if (i&0x80)     {
 			ur=(ur-2)&0xffff;
@@ -924,7 +956,7 @@ static void pshu()
 
 static void pulu()
 	{
-		int     i=*op;
+	int     i=*op;
 
 	if (i&0x1)      {
 			setcc(LoadByte(ur));
@@ -988,12 +1020,20 @@ static void rtim()
 
 static void cwai()
 	{
-        /* non supporté */
-        }
+	/*
+	 * CWAI masks CC, saves the complete state, then waits for an enabled
+	 * interrupt.  The opcode table's 20 cycles include the pre-wait bus and
+	 * stack cycles, so pshsr() must not charge them a second time here.
+	 */
+	setcc(getcc() & ((*op) & 0xff));
+	ccrest |= 0x80;  /* E = 1 for the saved complete state */
+	pshsr_no_timing(0xff);
+	cwai_wait = true;
+	}
 
 static void mulm()             /* ZxCx */ 
 	{
-		int    k;
+	int    k;
 	k=ar*br;
 	ar=(k>>8)&255;
 	br=k&255;
@@ -1034,7 +1074,7 @@ static void lsra()             /* N0ZxCx */
 
 static void rora()             /* NxZxCx */
 	{
-		int     i;
+	int     i;
 	i=ar;
 	ar=(ar|(res&0x100))>>1;
 	sign=ar;
@@ -1121,7 +1161,7 @@ static void lsrb()             /* N0ZxCx */
 
 static void rorb()             /* NxZxCx */
 	{
-		int     i;
+	int     i;
 	i=br;
 	br=(br|(res&0x100))>>1;
 	sign=br;
@@ -1184,7 +1224,7 @@ static void clrb()             /* N0Z1V0C0 */
 
 static void suba()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ar; m2=-val;
 	ar-=val;
@@ -1194,7 +1234,7 @@ static void suba()             /* H?NxZxVxCx */
 
 static void cmpa()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ar; m2=-val;
 	ovfl=res=sign=ar-val;
@@ -1202,7 +1242,7 @@ static void cmpa()             /* H?NxZxVxCx */
 
 static void sbca()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ar; m2=-val;
 	ar-=val+((res&0x100)>>8);
@@ -1212,7 +1252,7 @@ static void sbca()             /* H?NxZxVxCx */
 
 static void subd()             /* NxZxVxCx */
 	{
-		int    dr,val;
+	int    dr,val;
 	val=LoadWord((*adresl[ad])());
 	m1=ar; m2=(-val)>>8;
 	dr=(ar<<8)+br-val;
@@ -1225,7 +1265,7 @@ static void subd()             /* NxZxVxCx */
 
 static void anda()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	ar&=val;
@@ -1235,7 +1275,7 @@ static void anda()             /* NxZxV0 */
 
 static void bita()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	sign=ar&val;
@@ -1259,7 +1299,7 @@ static void stam()             /* NxZxV0 */
 
 static void eora()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	ar^=val;
@@ -1269,7 +1309,7 @@ static void eora()             /* NxZxV0 */
 
 static void adca()             /* HxNxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=h1=ar; m2=val;
 	h2=val+((res&0x100)>>8);
@@ -1280,7 +1320,7 @@ static void adca()             /* HxNxZxVxCx */
 
 static void oram()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	ar|=val;
@@ -1290,7 +1330,7 @@ static void oram()             /* NxZxV0 */
 
 static void adda()             /* HxNxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=h1=ar; m2=h2=val;
 	ar+=val;
@@ -1300,7 +1340,7 @@ static void adda()             /* HxNxZxVxCx */
 
 static void cmpx()             /* NxZxVxCx */
 	{
-		int    val;
+	int    val;
 	val=LoadWord((*adresl[ad])());
 	m1=xr>>8; m2=(-val)>>8;
 	ovfl=res=sign=(xr-val)>>8;
@@ -1311,7 +1351,7 @@ static void bsrm()
 	{
 	sr=(sr-2)&0xffff;
 	StoreWord(sr,pc);
-	pc=(pc+op[0])&0xffff;
+	pc = (pc + signed_byte(op[0])) & 0xffff;
 	}
 
 static void ldxm()     /* NxZxV0 */
@@ -1332,7 +1372,7 @@ static void stxm()             /* NxZxV0 */
 
 static void subb()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=br; m2=-val;
 	br-=val;
@@ -1342,7 +1382,7 @@ static void subb()             /* H?NxZxVxCx */
 
 static void cmpb()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=br; m2=-val;
 	ovfl=res=sign=br-val;
@@ -1350,7 +1390,7 @@ static void cmpb()             /* H?NxZxVxCx */
 
 static void sbcb()             /* H?NxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=br; m2=-val;
 	br-=val+((res&0x100)>>8);
@@ -1360,7 +1400,7 @@ static void sbcb()             /* H?NxZxVxCx */
 
 static void addd()             /* NxZxVxCx */
 	{
-		int    dr,val;
+	int    dr,val;
 	val=LoadWord((*adresl[ad])());
 	m1=ar; m2=val>>8;
 	dr=(ar<<8)+br+val;
@@ -1373,7 +1413,7 @@ static void addd()             /* NxZxVxCx */
 
 static void andb()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	br&=val;
@@ -1383,7 +1423,7 @@ static void andb()             /* NxZxV0 */
 
 static void bitb()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	sign=br&val;
@@ -1407,7 +1447,7 @@ static void stbm()             /* NxZxV0 */
 
 static void eorb()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	br^=val;
@@ -1417,7 +1457,7 @@ static void eorb()             /* NxZxV0 */
 
 static void adcb()             /* HxNxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=h1=br; m2=val;
 	h2=val+((res&0x100)>>8);
@@ -1428,7 +1468,7 @@ static void adcb()             /* HxNxZxVxCx */
 
 static void orbm()             /* NxZxV0 */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=ovfl;
 	br|=val;
@@ -1438,7 +1478,7 @@ static void orbm()             /* NxZxV0 */
 
 static void addb()             /* HxNxZxVxCx */
 	{
-		int     val;
+	int     val;
 	val=LoadByte((*adresc[ad])());
 	m1=h1=br; m2=h2=val;
 	br+=val;
@@ -1448,7 +1488,7 @@ static void addb()             /* HxNxZxVxCx */
 
 static void lddm()             /* NxZxV0 */
 	{
-		int    dr;
+	int    dr;
 	dr=LoadWord((*adresl[ad])());
 	m1=ovfl;
 	ar=(dr>>8)&255;
@@ -1489,7 +1529,7 @@ static void lbhi()     /* c|z=0 */
 {
     if ((!(res&0x100))&&(res&0xff))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1498,7 +1538,7 @@ static void lbls()     /* c|z=1 */
 {
     if ((res&0x100)||(!(res&0xff)))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1507,7 +1547,7 @@ static void lbcc()     /* c=0 */
 {
     if (!(res&0x100))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1516,7 +1556,7 @@ static void lblo()     /* c=1 */
 {
     if (res&0x100)
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1525,7 +1565,7 @@ static void lbne()     /* z=0 */
 {
     if (res&0xff)
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1534,7 +1574,7 @@ static void lbeq()     /* z=1 */
 {
     if (!(res&0xff))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1543,7 +1583,7 @@ static void lbvc()     /* v=0 */
 {
     if ( ((m1^m2)&0x80)||(!((m1^ovfl)&0x80)) )
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1552,7 +1592,7 @@ static void lbvs()     /* v=1 */
 {
     if ( (!((m1^m2)&0x80))&&((m1^ovfl)&0x80) )
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1561,7 +1601,7 @@ static void lbpl()     /* n=0 */
 {
     if (!(sign&0x80))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1570,7 +1610,7 @@ static void lbmi()     /* n=1 */
 {
     if (sign&0x80)
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1579,7 +1619,7 @@ static void lbge()     /* n^v=0 */
 {
     if (!((sign^((~(m1^m2))&(m1^ovfl)))&0x80))
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1588,7 +1628,7 @@ static void lblt()     /* n^v=1 */
 {
     if ((sign^((~(m1^m2))&(m1^ovfl)))&0x80)
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1597,7 +1637,7 @@ static void lbgt()     /* z|(n^v)=0 */
 {
     if ( (res&0xff)&&(!((sign^((~(m1^m2))&(m1^ovfl)))&0x80)) )
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1606,7 +1646,7 @@ static void lble()     /* z|(n^v)=1 */
 {
     if ( (!(res&0xff))||((sign^((~(m1^m2))&(m1^ovfl)))&0x80) )
     {
-        pc=(pc+(op[0]<<8)+(op[1]&255))&0xffff;
+        pc = (pc + signed_word(op[0], op[1])) & 0xffff;
         cpu_clock++;
     }
 }
@@ -1627,7 +1667,7 @@ static void swi3()
 
 static void cmpd()             /* NxZxVxCx */
 	{
-		int    dr,val;
+	int    dr,val;
 	val=LoadWord((*adresl[ad])());
 	m1=ar; m2=(-val)>>8;
 	dr=(ar<<8)+br-val;
@@ -1637,7 +1677,7 @@ static void cmpd()             /* NxZxVxCx */
 
 static void cmpy()             /* NxZxVxCx */
 	{
-		int    val;
+	int    val;
 	val=LoadWord((*adresl[ad])());
 	m1=yr>>8; m2=(-val)>>8;
 	ovfl=res=sign=(yr-val)>>8;
@@ -1646,7 +1686,7 @@ static void cmpy()             /* NxZxVxCx */
 
 static void cmpu()             /* NxZxVxCx */
 	{
-		int    val;
+	int    val;
 	val=LoadWord((*adresl[ad])());
 	m1=ur>>8; m2=(-val)>>8;
 	ovfl=res=sign=(ur-val)>>8;
@@ -1655,7 +1695,7 @@ static void cmpu()             /* NxZxVxCx */
 
 static void cmps()             /* NxZxVxCx */
 	{
-		int    val;
+	int    val;
 	val=LoadWord((*adresl[ad])());
 	m1=sr>>8; m2=(-val)>>8;
 	ovfl=res=sign=(sr-val)>>8;
@@ -1794,13 +1834,34 @@ static void cd11()
     (*code[r])();
 }
 
+static bool any_interrupt_line(void)
+{
+    return mc6809_nmi || mc6809_firq || mc6809_irq;
+}
+
+static bool pending_interrupt(void)
+{
+    return mc6809_nmi ||
+           (mc6809_firq && !(ccrest & 0x40)) ||
+           (mc6809_irq && !(ccrest & 0x10));
+}
+
 
 static void do_nmi(void)
 {
-    ccrest|=0x80;  /* E à 1 */
-    pshsr(0xff);
+    const bool from_cwai = cwai_wait;
+    cwai_wait = false;
+    sync_wait = false;
+
+    ccrest|=0x80;  /* E = 1 */
+    if (from_cwai)
+        cpu_clock+=4;  /* vector acknowledge after CWAI */
+    else
+    {
+        pshsr(0xff);
+        cpu_clock+=7;  /* 2 + 5 for pshsr */
+    }
     ccrest|=0x50;
-    cpu_clock+=7;  /* 2 + 5 pour pshsr */
     pc=LoadWord(0xFFFC);
 
 	mc6809_nmi = 0;
@@ -1809,12 +1870,21 @@ static void do_nmi(void)
 
 static void do_irq(void)
 {
-    if (!(ccrest&0x10)) /* si I à 0 */
+    if (!(ccrest&0x10)) /* if I = 0 */
     {
-        ccrest|=0x80;  /* E à 1 */
-        pshsr(0xff);
+        const bool from_cwai = cwai_wait;
+        cwai_wait = false;
+        sync_wait = false;
+
+        ccrest|=0x80;  /* E = 1 */
+        if (from_cwai)
+            cpu_clock+=4;
+        else
+        {
+            pshsr(0xff);
+            cpu_clock+=7;  /* 2 + 5 for pshsr */
+        }
         ccrest|=0x10;
-        cpu_clock+=7;  /* 2 + 5 pour pshsr */
         pc=LoadWord(0xFFF8);
 		
 		mc6809_irq = 0;
@@ -1824,12 +1894,23 @@ static void do_irq(void)
 
 static void do_firq(void)
 {
-    if (!(ccrest&0x40)) /* si F à 0 */
+    if (!(ccrest&0x40)) /* if F = 0 */
     {
-        ccrest&=0x7F;  /* E à 0 */
-        pshsr(0x81);
+        const bool from_cwai = cwai_wait;
+        cwai_wait = false;
+        sync_wait = false;
+
+        if (from_cwai)
+            ccrest|=0x80;  /* CWAI saved a complete state */
+        else
+        {
+            ccrest&=0x7F;  /* E = 0 */
+            pshsr(0x81);
+            cpu_clock+=7;  /* 2 + 5 for pshsr */
+        }
         ccrest|=0x50;
-        cpu_clock+=7;  /* 2 + 5 pour pshsr */
+        if (from_cwai)
+            cpu_clock+=4;
         pc=LoadWord(0xFFF6);
 		
 		mc6809_firq = 0;
@@ -1854,6 +1935,13 @@ FILE *mc6809_ftrace=NULL;
 mc6809_clock_t mc6809_clock(void)
 {
     return cpu_clock;
+}
+
+
+/* Cycles executed so far in the current scheduler callback. */
+unsigned int mc6809_elapsedcycles(void)
+{
+    return static_cast<unsigned int>(cpu_clock - execute_start_clock);
 }
 
 
@@ -1923,6 +2011,9 @@ void mc6809_Reset(void)
     dp=0;
     ccrest|=0x50;
     pc=LoadWord(0xFFFE);
+    execute_start_clock = cpu_clock;
+    sync_wait= false;
+    cwai_wait = false;
     mc6809_irq=0;
     mc6809_nmi=0;
     mc6809_firq=0;
@@ -1952,6 +2043,9 @@ void mc6809_Init(const struct MC6809_INTERFACE *interface)
 
     cpu_clock = 0;
     cpu_timer = MC6809_TIMER_DISABLED;
+    execute_start_clock = 0;
+    sync_wait = false;
+    cwai_wait = false;
 
     FetchInstr    = interface->FetchInstr;
     LoadByte      = interface->LoadByte;
@@ -1969,33 +2063,63 @@ void mc6809_Init(const struct MC6809_INTERFACE *interface)
  * MarkB - changed to execute number of cycles instead of number of instructions
  */
 
-//int mc6809_StepExec(unsigned int ninst)
-// MATT : changed this to unsigned int to match prototype of callback
 unsigned int mc6809_StepExec(unsigned int ncycles)
 {
     mc6809_clock_t start_clock=cpu_clock;
-//    register unsigned int i;
-                      int r;
+    const mc6809_clock_t end_clock = start_clock + ncycles;
+    execute_start_clock = start_clock;
+    int r;
 
-//	for (i=0; i<ninst; i++)
-    while (ncycles > (cpu_clock-start_clock))
+    while (cpu_clock < end_clock)
 	{
-		// start MPO
 #ifdef CPU_DEBUG
 		MAME_Debug();
 #endif // CPU_DEBUG
-		// end MPO
 
-        if (cpu_clock>=cpu_timer)
+        if (cpu_clock>=cpu_timer && TimerCallback)
             TimerCallback(timer_data);
+
+        /* SYNC wakes for any asserted line, even when that line is masked.
+         * CWAI wakes only for an interrupt which can actually be taken. */
+        if (sync_wait)
+        {
+            if (!any_interrupt_line())
+            {
+                cpu_clock = end_clock;
+                break;
+            }
+
+            sync_wait = false;
+            ++cpu_clock;  /* wake-up bus cycle */
+            if (cpu_clock >= end_clock)
+                break;
+        }
+
+        if (cwai_wait && !pending_interrupt())
+        {
+            cpu_clock = end_clock;
+            break;
+        }
 
         // the priority for the external interrupts is NMI, FIRQ, and IRQ
 		if (mc6809_nmi)
+        {
             do_nmi();
+            if (cpu_clock >= end_clock)
+                break;
+        }
         else if (mc6809_firq)
+        {
             do_firq();
+            if (cpu_clock >= end_clock)
+                break;
+        }
         else if (mc6809_irq)
+        {
             do_irq();
+            if (cpu_clock >= end_clock)
+                break;
+        }
 
 #ifdef DEBUG
         if (mc6809_ftrace)
@@ -2004,7 +2128,7 @@ unsigned int mc6809_StepExec(unsigned int ncycles)
 
         /* on remplit le buffer de fetch */
         FetchInstr(pc, fetch_buffer);
-        op=(signed char*) fetch_buffer;
+        op = fetch_buffer;
 
         /* on décode l'instruction */
         r=(*(op++))&0xFF;
@@ -2016,7 +2140,15 @@ unsigned int mc6809_StepExec(unsigned int ncycles)
         (*code[r])();
     }
 
-    return cpu_clock-start_clock;
+    const unsigned int elapsed = static_cast<unsigned int>(cpu_clock-start_clock);
+
+    /*
+     * Outside the callback, total_cycles_executed already contains this
+     * amount; avoid reporting it twice through elapsedcycles_callback.
+     */
+
+    execute_start_clock = cpu_clock;
+    return elapsed;
 }
 
 // added by MPO to make debugging easier
@@ -2036,11 +2168,47 @@ int mc6809_TimeExec(mc6809_clock_t time_limit)
 
     while (cpu_clock<time_limit)
     {
-        if (cpu_clock>=cpu_timer)
+        if (cpu_clock>=cpu_timer && TimerCallback)
             TimerCallback(timer_data);
 
-        if (mc6809_irq)
+        if (sync_wait)
+        {
+            if (!any_interrupt_line())
+            {
+                cpu_clock = time_limit;
+                break;
+            }
+
+            sync_wait = false;
+            ++cpu_clock;  /* wake-up bus cycle */
+            if (cpu_clock >= time_limit)
+                break;
+        }
+
+        if (cwai_wait && !pending_interrupt())
+        {
+            cpu_clock = time_limit;
+            break;
+        }
+
+        if (mc6809_nmi)
+        {
+            do_nmi();
+            if (cpu_clock >= time_limit)
+                break;
+        }
+        else if (mc6809_firq)
+        {
+            do_firq();
+            if (cpu_clock >= time_limit)
+                break;
+        }
+        else if (mc6809_irq)
+        {
             do_irq();
+            if (cpu_clock >= time_limit)
+                break;
+        }
 
 #ifdef DEBUG
         if (mc6809_ftrace)
@@ -2049,7 +2217,7 @@ int mc6809_TimeExec(mc6809_clock_t time_limit)
 
         /* on remplit le buffer de fetch */
         FetchInstr(pc, fetch_buffer);
-        op=(signed char*) fetch_buffer;
+        op = fetch_buffer;
 
         /* on décode l'instruction */
         r=(*(op++))&0xFF;
@@ -2106,4 +2274,3 @@ const char *mc6809_info(void *unused, int regnum)
 
 	return buffer[which];
 }
-

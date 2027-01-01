@@ -62,6 +62,11 @@ int s_frames_to_skip_with_inc = 0; // // how many frames to skip while
 int s_skip_all = 0; // if we are to skip any frame to be displayed (to avoid
                     // seeing frames we shouldn't)
 
+// Set for the first decoded frame that completes a search/skip transition.
+// This bypasses normal playback pacing for that one frame only, so a newly
+// decoded scene does not sit in the queue waiting for the old frame timeline.
+bool s_transition_frame = false;
+
 // How many frames we've skipped when s_skip_all is enabled.
 // (for performance tuning, we want to minimize this number)
 uint32_t s_uSkipAllCount = 0;
@@ -967,6 +972,8 @@ void idle_handler_search(int skip)
         if (g_in_info->blank_during_searches) {
             g_in_info->render_blank_frame();
         }
+
+        s_transition_frame = true;
     }
 
     // if we are skipping we are actually in the middle of playback so we don't
@@ -982,6 +989,8 @@ void idle_handler_search(int skip)
         if (g_in_info->blank_during_skips) {
             g_in_info->render_blank_frame();
         }
+
+        s_transition_frame = true;
     }
 
     // adjusted req frame is the requested frame with fields taken into account
@@ -1394,7 +1403,8 @@ void draw_frame(const mpeg2_info_t *info)
 
             s_extra_delay_ms = 0;
 
-            if (actual_elapsed_ms < (correct_elapsed_ms + (Sint32)g_out_info.u2milDivFpks)) {
+            if (s_transition_frame ||
+                actual_elapsed_ms < (correct_elapsed_ms + (Sint32)g_out_info.u2milDivFpks)) {
                 int bPrepared = g_in_info->prepare_frame(
                         info->display_fbuf->buf[0],
                         info->display_fbuf->buf[1],
@@ -1405,7 +1415,8 @@ void draw_frame(const mpeg2_info_t *info)
                     );
                 if (bPrepared) {
 #ifndef VLDP_BENCHMARK
-                    while (((Sint32)(g_in_info->uMsTimer - s_timer) < correct_elapsed_ms) &&
+                    while (!s_transition_frame &&
+                           ((Sint32)(g_in_info->uMsTimer - s_timer) < correct_elapsed_ms) &&
                            (!bFrameNotShownDueToCmd)) {
                         SDL_Delay(1);
                         if (ivldp_got_new_command()) {
@@ -1428,6 +1439,9 @@ void draw_frame(const mpeg2_info_t *info)
 #endif
                     if (!bFrameNotShownDueToCmd) {
                         g_in_info->display_frame();
+                        if (s_transition_frame) {
+                            s_transition_frame = false;
+                        }
                     }
                 }
             }

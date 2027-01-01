@@ -3,7 +3,6 @@
 
 #include "config.h"
 
-#include <string.h>
 #include "6809infc.h"
 #include "cpu.h"
 #include "../game/game.h"
@@ -18,7 +17,13 @@ void m6809_set_memory(Uint8 *cpumem)
 
 static void FetchInstr(int addr, unsigned char fetch_buffer[])
 {
-    memcpy(fetch_buffer, &g_cpumem[addr], MC6809_FETCH_BUFFER_SIZE);
+    /*
+     * Fetches wrap at the 16-bit address boundary.  memcpy() over-read the
+     * backing buffer when an instruction started at $FFFC-$FFFF, which could
+     * corrupt the next opcode fetch exactly around vector/ROM boundaries.
+     */
+    for (int i = 0; i < MC6809_FETCH_BUFFER_SIZE; ++i)
+        fetch_buffer[i] = g_cpumem[(addr + i) & 0xffff];
 }
 
 static int LoadByte(int addr)
@@ -52,14 +57,9 @@ static int BiosCall(struct MC6809_REGS *regs)
 
 void initialize_m6809(void)
 {
-    
-	MC6809_INTERFACE interface={	FetchInstr,
-									LoadByte,
-									LoadWord,
-									StoreByte,
-									StoreWord,
-									BiosCall };
-    mc6809_Init(&interface);
+	MC6809_INTERFACE interface={FetchInstr, LoadByte, LoadWord, StoreByte,
+                                       StoreWord, BiosCall };
+	mc6809_Init(&interface);
 	mc6809_Reset();
 }
 
@@ -67,4 +67,3 @@ void m6809_reset(void)
 {
 	mc6809_Reset();
 }
-

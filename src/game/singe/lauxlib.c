@@ -556,7 +556,7 @@ static int rerrfile (lua_State *L, const char *what, const char *file, int fname
   return LUA_ERRFILE;
 }
 
-LUALIB_API int luaL_loadfile (lua_State *L, const char *filename) {
+LUALIB_API int luaL_doloadfile (lua_State *L, const char *filename) {
   LoadF lf;
   int status, readstatus;
   int c;

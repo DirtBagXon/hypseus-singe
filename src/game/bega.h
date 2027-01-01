@@ -51,16 +51,16 @@ class bega : public game
 {
   public:
     bega();
-    void do_nmi();                                // does an NMI tick
-    void do_irq(unsigned int);                    // does an IRQ tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void palette_calculate();
-    void repaint(); // function to repaint video
-    void set_version(int);
-    bool set_bank(unsigned char which_bank, unsigned char value);
+    void do_nmi() override;                       // does an NMI tick
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
+    void set_version(int) override;
+    bool set_bank(unsigned char, unsigned char) override;
 
   protected:
     Uint8 m_soundchip1_id;
@@ -92,8 +92,8 @@ class cobra : public bega
 {
   public:
     cobra();
-    void set_version(int);
-    void repaint();
+    void set_version(int) override;
+    void repaint() override;
 };
 
 // Roadblaster, using Bega's Battle PCB
@@ -101,6 +101,6 @@ class roadblaster : public bega
 {
   public:
     roadblaster();
-    void patch_roms();
-    void repaint();
+    void patch_roms() override;
+    void repaint() override;
 };

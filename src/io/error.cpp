@@ -108,7 +108,6 @@ void printusage()
 
       - Common Singe arguments:
 
-        -blend_sprites
         -manymouse
         -usealt <game>
 

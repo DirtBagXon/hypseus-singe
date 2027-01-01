@@ -41,9 +41,22 @@
 #include "../timer/timer.h"
 #include "../io/input.h"
 #include "../io/sram.h"
-#include "../video/video.h"       // for get_screen
+#include "../video/yuv.h"
 #include "../video/palette.h"
 #include "game.h"
+
+namespace video
+{
+    extern void vid_blit();
+    extern bool init_display();
+    extern void reset_yuv_overlay();
+    extern void vid_scoreboard_switch();
+    extern void set_yuv_scale(int, uint8_t);
+    extern void set_game_window(const char*);
+    extern void set_overlay_offset(int, int);
+    extern void notify_stats(int, int, const char*);
+    extern void vid_update_overlay_surface(SDL_Surface*);
+}
 
 using namespace std; // for STL string to compile without problems ...
 
@@ -79,6 +92,7 @@ void g_cpu_break(char *s)
 
 game::game()
     : m_game_paused(false),
+      m_bank_override(false),          // Allow -bank to override nvram
       m_game_uses_video_overlay(true), // since most games do use video overlay,
                                        // we'll default this to true
       m_overlay_size_is_dynamic(false), // the overlay size is usually static
@@ -147,6 +161,11 @@ game::~game()
 {
 }
 
+void game::nvram_override(bool value)
+{
+    m_bank_override = value;
+}
+
 // call this instead of init() directly to ensure that some universal stuff gets
 // taken care of
 bool game::pre_init()
@@ -162,7 +181,7 @@ bool game::pre_init()
     }
 
     // if we have nvram that we need to load
-    if (m_nvram_size > 0) {
+    if (m_nvram_size > 0 && !m_bank_override) {
         if (m_EEPROM_9536) {
             string filename = m_nvram_filename;
             filename += ".gz"; // trail w/ gz since it'll be compressed
@@ -210,6 +229,11 @@ void game::save_sram()
             string filename = m_shortgamename;
             filename += ".gz"; // trail w/ gz since it'll be compressed
             sram_save(filename.c_str(), m_nvram_begin, m_nvram_size);
+        }
+
+        if (m_bank_override) {
+            LOGW << "Bank settings saved to nvram. "
+                    "Remove bank arguments to retain future data.";
         }
     }
 }
@@ -271,44 +295,42 @@ void game::port_write(Uint16 port, Uint8 value)
 // about)
 void game::update_pc(Uint32 new_pc)
 {
-    // I put this here to get rid of warnings
-    if (new_pc) {
-    }
+    (void)new_pc;
 }
 
 void game::input_enable(Uint8 input, Sint8 mouseID)
 {
-    // get rid of warnings
-    if (input) {
-    }
+    (void)input;
+    (void)mouseID;
 
-    LOGW << "generic input_enable function called, does nothing";
+    LOGD << "generic input_enable function called, does nothing";
 }
 
 void game::input_disable(Uint8 input, Sint8 mouseID)
 {
-    // get rid of warnings
-    if (input) {
-    }
+    (void)input;
+    (void)mouseID;
 
-    LOGW << "generic input_disable function called, does nothing";
+    LOGD << "generic input_disable function called, does nothing";
 }
 
 // Added by ScottD
 void game::OnMouseMotion(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mouseID)
 {
-    // get rid of warnings
-    if (x || y || xrel || yrel) {
-    }
+    (void)x;
+    (void)y;
+    (void)xrel;
+    (void)yrel;
+    (void)mouseID;
 
-    LOGW << "generic mouse_motion function called, does nothing";
+    LOGD << "generic mouse_motion function called, does nothing";
 }
 
 void game::ControllerAxisProxy(Uint8 a, Sint16 v, Uint8 id)
 {
-    // get rid of warnings
-    if (a || v) {
-    }
+    (void)a;
+    (void)v;
+    (void)id;
 
     LOGD << "generic controller_axis_proxy function called, does nothing";
 }
@@ -319,9 +341,8 @@ void game::OnVblank() {}
 
 void game::OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled)
 {
-    // get rid of warnings
-    if (bIsStatus || bIsEnabled) {
-    }
+    (void)bIsStatus;
+    (void)bIsEnabled;
 }
 
 // does any video initialization we might need

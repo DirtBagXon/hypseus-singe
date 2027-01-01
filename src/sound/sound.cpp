@@ -520,36 +520,48 @@ void mixWithMaxVolume(Uint8 *stream, int length)
 //  (this is the slowest callback)
 void mixWithMults(Uint8 *stream, int length)
 {
-    if (length % 4 != 0) return;
+    if (!stream || length < 0 || (length & 3) != 0 || length == 0)
+        return;
 
-    struct chip *cur;
+    const int sample_count = length / 2;
 
-    // mix all sound chip buffers together
-    // NOTE : this algorithm is accurate but NOT OPTIMIZED and probably should
-    // be optimized,
-    //  because it is called constantly.
-    for (int sample = 0; sample < (length >> 1); sample += 2) {
-        Sint32 mixed_sample_1 = 0,
-               mixed_sample_2 = 0; // left/right channels, 32-bit to support
-                                   // adding many 16-bit samples
-        cur = g_chip_head;
-        while (cur) {
-            // multiply by the volume and then dividing by the max volume (by
-            // shifting right, which is much faster)
+    for (int sample = 0; sample < sample_count; sample += 2)
+    {
+        Sint32 mixed_sample_1 = 0;
+        Sint32 mixed_sample_2 = 0;
+
+        struct chip *cur = g_chip_head;
+
+        while (cur)
+        {
+            if (!cur->buffer)
+            {
+                LOGE << fmt("NULL chip buffer: chip=%p\n", (void *)cur);
+                return;
+            }
+
+            const Sint16 *samples = (const Sint16 *)cur->buffer;
+            const unsigned int vol_l = cur->uVolume[0];
+            const unsigned int vol_r = cur->uVolume[1];
+
             mixed_sample_1 += (Sint16)(
-                (LOAD_LIL_SINT16(((Sint16 *)cur->buffer) + sample) * cur->uVolume[0]) >>
-                MAX_VOL_POWER);
-            mixed_sample_2 +=
-                (Sint16)((LOAD_LIL_SINT16(((Sint16 *)cur->buffer) + sample + 1) *
-                          cur->uVolume[1]) >>
-                         MAX_VOL_POWER);
+                (LOAD_LIL_SINT16(samples + sample) * vol_l)
+                >> MAX_VOL_POWER);
+
+            mixed_sample_2 += (Sint16)(
+                (LOAD_LIL_SINT16(samples + sample + 1) * vol_r)
+                >> MAX_VOL_POWER);
+
             cur = cur->next;
         }
 
         DO_CLIP(mixed_sample_1);
         DO_CLIP(mixed_sample_2);
 
-        Uint32 val_to_store = (((Uint16)mixed_sample_2) << 16) | (Uint16)mixed_sample_1;
+        const Uint32 val_to_store =
+            ((Uint32)(Uint16)mixed_sample_2 << 16) |
+             (Uint16)mixed_sample_1;
+
         STORE_LIL_UINT32(stream, val_to_store);
         stream += 4;
     }

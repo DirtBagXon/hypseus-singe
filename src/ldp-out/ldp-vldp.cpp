@@ -115,6 +115,7 @@ ldp_vldp::ldp_vldp()
     m_cur_ldframe_offset = 0;
     m_blank_on_searches  = false;
     m_blank_on_skips     = false;
+    m_external_vblank    = true;
     m_seek_frames_per_ms = 0;
     m_min_seek_delay     = 0;
 
@@ -124,6 +125,7 @@ ldp_vldp::ldp_vldp()
     m_mPreCachedFiles.clear();
 
     m_uSoundChipID = 0;
+    m_bSoundChipRegistered = false;
 
     enable_audio1(); // both channels should be on by default
     enable_audio2();
@@ -222,6 +224,7 @@ bool ldp_vldp::init_player()
                                 soundchip.type = sound::CHIP_VLDP;
                                 // no further parameters necessary
                                 m_uSoundChipID = sound::add_chip(&soundchip);
+                                m_bSoundChipRegistered = true;
                             }
 
                             result = true;
@@ -260,7 +263,7 @@ bool ldp_vldp::init_player()
     else {
         // if the user didn't specify a framefile from the command-line,
         // then give them a little hint.
-        if (!m_bFramefileSet) {
+        if (!m_bFramefileSet && g_game->get_game_type() != GAME_SINGE) {
             LOGW << "You must specify a -framefile argument when using VLDP.";
         }
         // else the other error messages are more than sufficient
@@ -286,12 +289,18 @@ void ldp_vldp::shutdown_player()
         g_vldp_info = NULL;
     }
 
-    if (sound::is_enabled()) {
+    // A restart calls shutdown_player() more than once over the object's
+    // lifetime. Only delete a chip that this instance actually registered.
+    if (m_bSoundChipRegistered) {
         if (!sound::delete_chip(m_uSoundChipID)) {
             LOGW << "sound chip could not be deleted";
         }
+        m_uSoundChipID = 0;
+        m_bSoundChipRegistered = false;
     }
+
     audio_shutdown();
+    m_audio_file_opened = false;
     free_yuv_overlay(); // de-allocate overlay if we have one allocated ...
 }
 
@@ -304,14 +313,21 @@ bool ldp_vldp::open_and_block(const string &strFilename)
     // command is called. Otherwise we'd put it inside wait_for_status ...
     blitting_allowed = true;
 
-    // see if this filename has been precached
+    if (!g_vldp_info) {
+        blitting_allowed = false;
+        return false;
+    }
+
     map<string, unsigned int>::const_iterator mi = m_mPreCachedFiles.find(strFilename);
 
-    // if the file has not been precached and we are able to open it
-    if ((mi == m_mPreCachedFiles.end() &&
-         (g_vldp_info->open((m_mpeg_path + strFilename).c_str())))
-        // OR if the file has been precached and we are able to refer to it
-        || (g_vldp_info->open_precached(mi->second, (m_mpeg_path + strFilename).c_str()))) {
+    bool bOpened = false;
+
+    if (mi == m_mPreCachedFiles.end())
+        bOpened = g_vldp_info->open((m_mpeg_path + strFilename).c_str());
+    else
+        bOpened = g_vldp_info->open_precached(mi->second, (m_mpeg_path + strFilename).c_str());
+
+    if (bOpened) {
         bResult = wait_for_status(STAT_STOPPED, strFilename.c_str());
         if (bResult) {
             m_cur_mpeg_filename = strFilename;
@@ -512,6 +528,9 @@ int ldp_vldp::get_search_result()
 
 unsigned int ldp_vldp::play()
 {
+    if (!g_vldp_info)
+        return false;
+
     unsigned int result = 0;
     string ogg_path     = "";
     bool bOK            = true; // whether it's ok to issue the play command
@@ -581,24 +600,25 @@ bool ldp_vldp::skip_forward(Uint32 frames_to_skip, Uint32 target_frame)
         // require skipping, I am leaving this restriction in here just to be
         // safe.
         if (!g_vldp_info->uses_fields) {
-            // advantage to this method is no matter how many times we skip, we
-            // won't drift because we are using m_play_time as our base
-            // if we have an audio file opened
+            // A skip is a scene transition just like a search.  Stop the
+            // source first and remove already-mixed samples so old audio
+            // cannot continue playing while the new video frame is arriving.
             if (m_audio_file_opened) {
-                // Uint64 u64AudioTargetPos = (((Uint64) target_frame) *
-                // FREQ1000) / uDiscFPKS;
-                Uint64 u64AudioTargetPos = get_audio_sample_position(target_frame);
-
-                // seek and play if seeking was successful
-                if (seek_audio(u64AudioTargetPos)) {
-                    audio_play(m_uElapsedMsSincePlay);
-                }
+                audio_pause();
             }
-            // else we have no audio file open, but that's ok ...
 
-            // if VLDP was able to skip successfully
+            // The video transition must complete before the new audio is
+            // started.  This prevents the audio changeover from leading the
+            // newly presented video frame.
             if (g_vldp_info->skip(target_frame)) {
                 result = true;
+
+                if (m_audio_file_opened) {
+                    Uint64 u64AudioTargetPos = get_audio_sample_position(target_frame);
+                    if (seek_audio(u64AudioTargetPos)) {
+                        audio_play(m_uElapsedMsSincePlay);
+                    }
+                }
             } else {
                 LOGW << "video skip failed";
             }
@@ -617,11 +637,13 @@ bool ldp_vldp::skip_forward(Uint32 frames_to_skip, Uint32 target_frame)
 
 void ldp_vldp::pause()
 {
+    if (g_vldp_info) {
 #ifdef DEBUG
-    LOGD << fmt("g_vldp_info's current frame is %d (%d adjusted)", g_vldp_info->current_frame,
-                (m_cur_ldframe_offset + g_vldp_info->current_frame));
+        LOGD << fmt("g_vldp_info's current frame is %d (%d adjusted)", g_vldp_info->current_frame,
+                    (m_cur_ldframe_offset + g_vldp_info->current_frame));
 #endif
-    g_vldp_info->pause();
+        g_vldp_info->pause();
+    }
     audio_pause();
 }
 
@@ -692,11 +714,11 @@ uint32_t ldp_vldp::get_current_frame()
 
     // if we got a legitimate frame
     else {
-        // FIXME : THIS CODE HAS BUGS IN IT, I HAVEN'T TRACKED THEM DOWN YET
-        // HEHE
+        // FIXME: DEBUG Only: Along with Matt's bugs
         // if the mpeg's FPS and the disc's FPS differ, we need to adjust the
         // frame that we return
-        if (g_game->get_disc_fpks() != uFPKS) {
+        if (g_game->get_disc_fpks() != uFPKS)
+        {
             return m_uCurrentFrame;
             // result = (result * g_game->get_disc_fpks()) / uFPKS;
         }
@@ -731,6 +753,11 @@ uint32_t ldp_vldp::get_current_frame()
 }
 #endif
 
+bool ldp_vldp::get_external_vblank()
+{
+    return m_external_vblank;
+}
+
 // takes a screenshot of the current frame + any video overlay
 void ldp_vldp::request_screenshot() { g_take_screenshot = true; }
 
@@ -761,6 +788,63 @@ void ldp_vldp::set_framefile(const char *filename)
 {
     m_bFramefileSet = true;
     m_framefile     = filename;
+}
+
+const char *ldp_vldp::get_framefile() const
+{
+    return m_framefile.c_str();
+}
+
+// Restart VLDP using a different framefile.
+bool ldp_vldp::framefile_restart(const char *filename)
+{
+    if (!filename || !*filename) {
+        LOGW << "Cannot restart VLDP: empty framefile name";
+        return false;
+    }
+
+    // Check that the requested framefile can be opened before tearing down
+    // the currently working player. read_frame_conversions() uses the same
+    // direct-path-then-home-framefile lookup sequence.
+
+    string framefile_path(filename);
+
+    struct mpo_io *p_framefile = mpo_open(framefile_path.c_str(), MPO_OPEN_READONLY);
+    if (!p_framefile) {
+        framefile_path = g_homedir.get_framefile(framefile_path);
+        p_framefile = mpo_open(framefile_path.c_str(), MPO_OPEN_READONLY);
+    }
+
+    if (!p_framefile) {
+        LOGW << fmt("Cannot restart VLDP: could not open framefile: %s", filename);
+        return false;
+    }
+    mpo_close(p_framefile);
+
+    // Shut down the current media resources. Do not call ldp::pre_shutdown(),
+    // because that changes the base-class lifecycle state and is intended for
+    // final shutdown rather than this startup-only restart.
+
+    shutdown_player();
+
+    m_framefile = filename;
+    m_bFramefileSet = true;
+
+    // Discard framefile-derived state so no mappings or precache indices from
+    // the previous media set can leak into the new initialization.
+
+    m_mpeg_path.clear();
+    m_cur_mpeg_filename.clear();
+    m_file_index = 0;
+    m_target_mpegframe = 0;
+    m_cur_ldframe_offset = 0;
+    m_mPreCachedFiles.clear();
+    m_audio_file_opened = false;
+    blitting_allowed = true;
+
+    const bool result = init_player();
+    player_initialized = result;
+    return result;
 }
 
 // sets alternate soundtrack
@@ -962,6 +1046,9 @@ bool ldp_vldp::handle_cmdline_arg(const char *arg)
     else if (strcasecmp(arg, "-scanlines") == 0) {
         video::set_scanlines(true);
     }
+    else if (strcasecmp(arg, "-no-forced-vblank") == 0) {
+        m_external_vblank = false;
+    }
     // should we run a few VLDP tests when the player is initialized?
     else if (strcasecmp(arg, "-vldptest") == 0) {
         m_testing = true;
@@ -1009,7 +1096,13 @@ bool ldp_vldp::read_frame_conversions()
     }
 
     if (!p_ioFileConvert) {
-        LOGW << fmt("Could not open framefile: %s", m_framefile.c_str());
+        if (m_framefile == "singe.txt")
+            LOGI << "Assuming SetNoLDP conversion via LUA";
+        else if (g_game->get_game_type() == GAME_SINGE)
+            LOGW << fmt("Invalid framefile provided: %s", m_framefile.c_str());
+        else
+            LOGE << fmt("Could not open framefile: %s", m_framefile.c_str());
+
         return false;
     }
 
@@ -1019,12 +1112,12 @@ bool ldp_vldp::read_frame_conversions()
     std::vector<char> ff_buf((unsigned int)(p_ioFileConvert->size + 1)); // add an extra byte to null terminate
 
     if (!mpo_read(ff_buf.data(), (unsigned int)p_ioFileConvert->size, &bytes_read, p_ioFileConvert)) {
-        LOGW << "framefile read error";
+        LOGE << "framefile read error";
         goto exit;
     }
 
     if (bytes_read != p_ioFileConvert->size) {
-        LOGW << "framefile read error";
+        LOGE << "framefile read error";
         goto exit;
     }
 
@@ -1240,6 +1333,9 @@ Uint64 ldp_vldp::get_audio_sample_position(uint32_t uTargetMpegFrame)
 //  return frames if they are at the same FPS (which hopefully they are hehe)
 Uint32 ldp_vldp::mpeg_info(string &filename, Sint32 ld_frame)
 {
+    // No negative frame numbers.
+    if (ld_frame < 0) ld_frame = 0;
+
     uint32_t index = 0;
     Uint32 mpeg_frame   = 0; // which mpeg frame to seek (assuming mpeg and disc
                             // have same FPS)
@@ -1630,6 +1726,6 @@ void blank_overlay()
 {
     // only do this if the YUV overlay has already been allocated
     if (video::get_yuv_overlay_ready()) {
-        video::set_yuv_blank(video::YUV_SHUTTER);
+        video::set_yuv_blank(YUV_SHUTTER, 0);
     }
 }

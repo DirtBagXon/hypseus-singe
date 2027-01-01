@@ -32,6 +32,15 @@ namespace type
     enum { UNDEFINED, Z80, X86, M6809, M6502, COP421, I88, COUNT };	// cpu's supported by hypseus now, leave CPU_COUNT at the end
 }
 
+// Periodic interrupt/NMI timing mode.
+// LEGACY_MS preserves the historical millisecond scheduler.
+// CYCLE_EXACT opts a CPU into the cycle-domain scheduler.
+enum class interupt_timer : Uint8
+{
+    CPU_TIMING_MILLISECOND = 0,
+    CPU_TIMING_CYCLE_EXACT = 1
+};
+
 // 1 meg for I86
 static const int MEM_SIZE =	0x100000;
 /* max # of bytes that a cpu context can have */
@@ -52,6 +61,7 @@ struct def
 	double nmi_period;	// how often the NMI ticks (in milliseconds, not seconds)
 	double irq_period[MAX_IRQS];	// how often the IRQs tick (in milliseconds, not seconds)
 	Uint8 *mem;	// where the cpu's memory begins
+	interupt_timer timing_mode;	// periodic timer mode; defaults to LEGACY_MS (zero)
 
 	// these should not be modified externally
 	Uint8 id;	// which we are adding
@@ -108,6 +118,7 @@ Uint8 *get_mem(Uint8 id);
 Uint32 get_hz(Uint8 id);
 
 void change_nmi(Uint8 id, double new_period);
+void change_timing_mode(Uint8 id, interupt_timer mode);
 
 // Generates an NMI at the next possible opportunity for the indicated cpu.
 // Used when a CPU does not have a regularly timed NMI (such as in multi-cpu situations).

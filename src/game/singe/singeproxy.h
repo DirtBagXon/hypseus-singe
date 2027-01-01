@@ -62,22 +62,6 @@
 
 #endif
 
-#define FLAGS_SET(bits, flag)      ((bits) |= (flag))
-#define FLAGS_CLEAR(bits, flag)    ((bits) &= ~(flag))
-#define FLAGS_HAS(bits, flag)      (((bits) & (flag)) != 0)
-#define FLAGS_ASSIGN(bits, flag, value) \
-    ((value) ? FLAGS_SET((bits), (flag)) : FLAGS_CLEAR((bits), (flag)))
-
-#define SEP_SET(flag)            FLAGS_SET(g_sepflags, flag)
-#define SEP_CLEAR(flag)          FLAGS_CLEAR(g_sepflags, flag)
-#define SEP_HAS(flag)            FLAGS_HAS(g_sepflags, flag)
-#define SEP_ASSIGN(flag,v)       FLAGS_ASSIGN(g_sepflags, flag, v)
-
-#define SPRITE_SET(s, flag)      FLAGS_SET((s).flags, flag)
-#define SPRITE_CLEAR(s, flag)    FLAGS_CLEAR((s).flags, flag)
-#define SPRITE_HAS(s, flag)      FLAGS_HAS((s).flags, flag)
-#define SPRITE_ASSIGN(s,f,v)     FLAGS_ASSIGN((s).flags, f, v)
-
 // since lua is written in C, we need to specify that all functions are C-styled
 extern "C"
 {
@@ -140,10 +124,8 @@ enum
     SPR_GFX        = 1u << 0,
     SPR_SMOOTH     = 1u << 1,
     SPR_BLEND      = 1u << 2,
-    SPR_REKEY      = 1u << 3,
-    SPR_NOKEY      = 1u << 4,
-    SPR_LOOP       = 1u << 5,
-    SPR_ANIMATING  = 1u << 6
+    SPR_LOOP       = 1u << 3,
+    SPR_ANIMATING  = 1u << 4
 };
 
 enum SingeFlags : uint16_t
@@ -160,6 +142,7 @@ enum SingeFlags : uint16_t
     SEP_PIXELREADY     = 1u << 9,
     SEP_SRT_DISPLAY    = 1u << 10,
     SEP_CROSSHAIR      = 1u << 11,
+    SEP_SCANLINES      = 1u << 12,
 };
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -184,6 +167,7 @@ static int sep_get_current_frame(lua_State *L);
 static int sep_get_overlay_height(lua_State *L);
 static int sep_get_overlay_width(lua_State *L);
 static int sep_overlay_set_grayscale(lua_State *L);
+static int sep_set_noldpsize(lua_State *L);
 static int sep_mpeg_get_height(lua_State *L);
 static int sep_mpeg_get_pixel(lua_State *L);
 static int sep_mpeg_get_rawpixel(lua_State *L);
@@ -211,6 +195,10 @@ static int sep_banner(lua_State *L);
 static int sep_say_font(lua_State *L);
 static int sep_screenshot(lua_State *L);
 static int sep_search(lua_State *L);
+static int sep_set_fullscreen(lua_State *L);
+static int sep_get_fullscreen(lua_State *L);
+static int sep_set_scanlines(lua_State *L);
+static int sep_get_scanlines(lua_State *L);
 static int sep_search_blanking(lua_State *L);
 static int sep_set_disc_fps(lua_State *L);
 static int sep_skip_backward(lua_State *L);
@@ -224,7 +212,6 @@ static int sep_sound_setvolume(lua_State *L);
 static int sep_sprite_draw(lua_State *L);
 static int sep_sprite_animate(lua_State *L);
 static int sep_sprite_grid(lua_State *L);
-static int sep_sprite_color_rekey(lua_State *L);
 static int sep_sprite_blend(lua_State *L);
 static int sep_sprite_frames(lua_State *L);
 static int sep_frame_width(lua_State *L);
@@ -273,6 +260,7 @@ static int sep_music_stop(lua_State *L);
 static int sep_music_volume(lua_State *L);
 static int sep_music_unload(lua_State *L);
 static int sep_sprite_rotate(lua_State *L);
+static int sep_sprite_flip(lua_State *L);
 static int sep_sprite_scale(lua_State *L);
 static int sep_sprite_rotatescale(lua_State *L);
 static int sep_sprite_rotateframe(lua_State *L);
@@ -281,6 +269,7 @@ static int sep_sprite_quality(lua_State *L);
 static int sep_sprite_loadata(lua_State *L);
 static int sep_mpeg_set_rotate(lua_State *L);
 static int sep_mpeg_set_scale(lua_State *L);
+static int sep_mpeg_set_shift(lua_State *L);
 static int sep_set_gamename(lua_State *L);
 static int sep_singe_wants_crosshair(lua_State *L);
 static int sep_get_number_of_mice(lua_State *L);
@@ -288,19 +277,25 @@ static int sep_get_number_of_realmice(lua_State *L);
 static int sep_get_mouse_position(lua_State *L);
 static int sep_get_mouse_padding(lua_State *L);
 static int sep_get_scriptpath(lua_State *L);
+static int sep_set_scriptpath(lua_State *L);
 static int sep_get_idstring(lua_State *L);
 static int sep_get_netperm(lua_State *L);
 static int sep_get_xratio(lua_State *L);
 static int sep_get_yratio(lua_State *L);
 static int sep_get_fvalue(lua_State *L);
 static int sep_doluafile(lua_State *L);
+static int sep_loadfile(lua_State *L);
 static int sep_set_overlaysize(lua_State *L);
 static int sep_set_overlayfullalpha(lua_State *L);
 static int sep_set_overlayopacity(lua_State *L);
 static int sep_set_overlayontop(lua_State *L);
 static int sep_set_overlayscalemode(lua_State *L);
+static int sep_set_overlayfuse(lua_State *L);
 static int sep_set_custom_overlay(lua_State *L);
 static int sep_controller_rumble(lua_State *L);
+static int sep_aux_send(lua_State *L);
+static int sep_aux_set_output(lua_State *L);
+static int sep_aux_is_connected(lua_State *L);
 static int sep_bezel_loaded(lua_State *L);
 static int sep_bezel_enable(lua_State *L);
 static int sep_bezel_clear(lua_State *L);
@@ -311,8 +306,9 @@ static int sep_bezel_player_lives(lua_State *L);
 static int sep_bezel_is_enabled(lua_State *L);
 static int sep_pseudo_audio_call(lua_State *L);
 static int sep_invalid_api_call(lua_State *L);
+static int sep_invalid_stub(lua_State *L);
 static int sep_lua_rewrite(lua_State *L);
-static int sep_joymouse_enable(lua_State *L);
+static int sep_joymouse_disable(lua_State *L);
 static int sep_subtitle_load(lua_State *L);
 static int sep_subtitle_clear(lua_State *L);
 static int sep_subtitle_enable(lua_State *L);

@@ -22,7 +22,14 @@
 
 // cmdline.h by Matt Ownby
 
-bool parse_game_type();
-bool parse_ldp_type();
+#ifndef CMDLINE_H
+#define CMDLINE_H
+
+constexpr const char* CHKWS = " \t\r";
+constexpr const char* CHKNL = " \t\r\n";
+
 bool parse_cmd_line(int argc, char **argv);
 void get_next_word(char *result, int result_size);
+std::string get_actual_command_line();
+
+#endif

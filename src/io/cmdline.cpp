@@ -21,13 +21,16 @@
  */
 
 // Parses our command line and sets our variables accordingly
-// by Matt Ownby
+// by Matt Ownby and DirtBagXon
 
 #include "config.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <fstream>
+#include <vector>
+#include <sys/stat.h>
 #include "cmdline.h"
 #include "conout.h"
 #include "network.h"
@@ -38,11 +41,12 @@
 #include "../video/video.h"
 #include "../video/led.h"
 #include "../hypseus.h"
+#include "../scoreboard/usb_aux.h"
 #include "../cpu/cpu-debug.h" // for set_cpu_trace
 #include "../game/lair.h"
 #include "../game/cliff.h"
 #include "../game/game.h"
-#include "../game/superd.h"
+#include "../game/sdq.h"
 #include "../game/thayers.h"
 #include "../game/astron.h"
 #include "../game/esh.h"
@@ -50,10 +54,12 @@
 #include "../game/badlands.h"
 #include "../game/bega.h"
 #include "../game/cobraconv.h"
+#include "../game/firefox.h"
 #include "../game/gpworld.h"
 #include "../game/interstellar.h"
 #include "../game/lair2.h"
 #include "../game/mach3.h"
+#include "../game/merlin.h"
 #ifdef DEFUNC
 #include "../game/benchmark.h"
 #include "../game/cputest.h"
@@ -62,7 +68,6 @@
 #include "../game/releasetest.h"
 #include "../game/multicputest.h"
 #include "../game/test_sb.h"
-#include "../game/firefox.h"
 #include "../game/ffr.h"
 #include "../game/starrider.h"
 #include "../game/lgp.h"
@@ -85,13 +90,17 @@ int g_argc      = 0;
 char **g_argv   = NULL;
 int g_arg_index = 0;
 bool g_altmouse = true;
+bool g_usbinuse = false;
+
+static const char* FRAMEFILE = "-framefile";
+static std::string g_actual_command_line;
 
 // Win32 doesn't use strcasecmp, it uses stricmp (lame)
 #ifdef WIN32
 #define strcasecmp stricmp
 #endif
 
-bool invalid_arg(const char *s)
+static bool invalid_arg(const char *s)
 {
     char e[432];
     snprintf(e, sizeof(e), "Invalid argument for game type: %s", s);
@@ -103,7 +112,7 @@ bool invalid_arg(const char *s)
 // found and valid (or not found)
 // (this must be done first because the the game and ldp classes may rely on the
 // homedir being set to its proper place)
-bool parse_homedir()
+static bool parse_homedir()
 {
     bool result      = true;
     char s[81]       = {0};
@@ -174,7 +183,7 @@ bool parse_homedir()
 
 // parses the command line looking for the -romdir switch, returns true if
 // found and valid (or not found)
-bool parse_romdir() {
+static bool parse_romdir() {
     bool result = true;
     char s[81] = {0};
     char e[128];
@@ -203,7 +212,7 @@ bool parse_romdir() {
     return result;
 }
 
-bool parse_ramdir() {
+static bool parse_ramdir() {
     bool result = true;
     char s[81] = {0};
     char e[128];
@@ -234,7 +243,7 @@ bool parse_ramdir() {
 
 // Some distros enforce subsystems early, provide a means to
 // negate this in a later argument.
-bool parse_subsystems() {
+static bool parse_subsystems() {
     bool result = true;
     char s[81] = {0};
 
@@ -254,7 +263,7 @@ bool parse_subsystems() {
 
 // parses the game type from the command line and allocates g_game
 // returns true if successful or false of failed
-bool parse_game_type()
+static bool parse_game_type()
 {
     bool result = true;
 
@@ -349,6 +358,11 @@ bool parse_game_type()
     } else if (strcasecmp(s, "eshfix7alt2") == 0) {
         g_game = new esh();
         g_game->set_version(6);
+    } else if (strcasecmp(s, "firefox") == 0) {
+        g_game = new firefox();
+    } else if (strcasecmp(s, "firefoxa") == 0) {
+        g_game = new firefox();
+        g_game->set_version(2);
     } else if (strcasecmp(s, "galaxy") == 0) {
         g_game = new galaxy();
     } else if (strcasecmp(s, "galaxyp") == 0) {
@@ -422,6 +436,8 @@ bool parse_game_type()
     } else if (strcasecmp(s, "lair2_211") == 0) {
         g_game = new lair2();
         g_game->set_version(1);
+    } else if (strcasecmp(s, "lair2e") == 0) {
+        g_game = new lair2e();
     } else if (strcasecmp(s, "mach3") == 0) {
         g_game = new mach3();
     } else if (strcasecmp(s, "roadblaster") == 0) {
@@ -434,10 +450,6 @@ bool parse_game_type()
         g_game = new benchmark();
     } else if (strcasecmp(s, "cputest") == 0) {
         g_game = new cputest();
-    } else if (strcasecmp(s, "firefox") == 0) {
-        g_game = new firefox();
-    } else if (strcasecmp(s, "firefoxa") == 0) {
-        g_game = new firefoxa();
     } else if (strcasecmp(s, "ffr") == 0) {
         g_game = new ffr();
     } else if (strcasecmp(s, "lgp") == 0) {
@@ -466,15 +478,13 @@ bool parse_game_type()
     }
 #endif // BUILD_SINGE
     else if (strcasecmp(s, "sdq") == 0) {
-        g_game = new superd();
+        g_game = new sdq();
     } else if (strcasecmp(s, "sdqshort") == 0) {
         g_game = new sdqshort();
     } else if (strcasecmp(s, "sdqshortalt") == 0) {
         g_game = new sdqshortalt();
-    } else if (strcasecmp(s, "superdon") == 0) // left in for old times' sake
-    {
-        bSGNMatches = false;
-        g_game = new superd();
+    } else if (strcasecmp(s, "superdon") == 0) {
+        g_game = new superdon();
     } else if (strcasecmp(s, "tq") == 0) {
         g_game = new thayers();
     } else if (strcasecmp(s, "tq_alt") == 0) {
@@ -485,10 +495,6 @@ bool parse_game_type()
         g_game->set_version(3);
     } else if (strcasecmp(s, "uvt") == 0) {
         g_game = new uvt();
-    } else if (strcasecmp(s, "-apiversion") == 0) {
-        std::fwrite(hypseus_VERSION, 1, sizeof(hypseus_VERSION) - 1, stdout);
-        std::fflush(stdout);
-        exit(0);
     } else if (strcasecmp(s, "-version") == 0) {
 #if defined(WIN32) || defined(__APPLE__)
         const char* l = "Hypseus Singe: ";
@@ -544,7 +550,7 @@ bool parse_game_type()
 
 // parses the LDP type from the command line and allocates g_ldp
 // returns true if successful or false if failed
-bool parse_ldp_type()
+static bool parse_ldp_type()
 {
     bool result = true;
     char s[81]  = {0};
@@ -554,7 +560,13 @@ bool parse_ldp_type()
     if (strcasecmp(s, "fast_noldp") == 0) {
         g_ldp = new fast_noldp(); // 'no seek-delay' version of noldp
     } else if (strcasecmp(s, "noldp") == 0) {
-        g_ldp = new ldp(); // generic interface
+#ifdef BUILD_SINGE
+        if (g_game && g_game->get_game_type() == GAME_SINGE) {
+            g_ldp = new fast_noldp(); // LUA no laserdisc mode
+            g_singe_noldp = true;     // (no seek-delay)
+        } else
+#endif
+            g_ldp = new ldp(); // generic interface
     } else if (strcasecmp(s, "vldp") == 0) {
         g_ldp = new ldp_vldp();
     } else {
@@ -566,8 +578,416 @@ bool parse_ldp_type()
     if (!g_ldp) {
         result = false;
     }
+    else
+    {
+        // We have quirky merlin .ldimg's to deal with.
+        if (g_game && g_game->is_merlin())
+        {
+            g_ldp->set_search_blanking(true);
+            g_ldp->set_skip_blanking(true);
+            g_ldp->set_min_seek_delay(100);
+        }
+    }
 
     return (result);
+}
+
+static bool read_arg_text(const string &text, vector<string> &args)
+{
+    string token;
+    bool comment = false;
+
+    for (size_t i = 0; i < text.size(); ++i) {
+        char ch = text[i];
+
+        if (comment) {
+            if (ch == '\n')
+                comment = false;
+            continue;
+        }
+
+        if (ch == '#' && token.empty()) {
+            comment = true;
+        } else if (ch == ' ' || ch == '\t' ||
+                   ch == '\r' || ch == '\n') {
+            if (!token.empty()) {
+                args.push_back(token);
+                token.clear();
+            }
+        } else {
+            token += ch;
+        }
+    }
+
+    if (!token.empty())
+        args.push_back(token);
+
+    return true;
+}
+
+// Detect the framefile's game level .ini and initialize folder-level input
+// configuration. If the file has a non-empty [GAME] section, parse its
+// contents as command-line arguments.
+static bool read_game_ini(const string &framefile, vector<string> &args, string &inifile)
+{
+    // Detect if a game level .ini exists from the selected framefile.
+    inifile = framefile;
+    size_t slash = inifile.find_last_of("/\\");
+    size_t dot = inifile.find_last_of('.');
+    if (dot == string::npos || (slash != string::npos && dot < slash))
+        dot = inifile.size();
+    inifile.replace(dot, string::npos, ".ini");
+
+    std::ifstream file(inifile.c_str());
+    if (!file.is_open())
+        return false;
+
+    bool ksection = false;
+    bool msection = false;
+    enum ControllerSection { NO_CONTROLLER_SECTION, KEYBOARD_SECTION, MOUSE_SECTION };
+    ControllerSection current_section = NO_CONTROLLER_SECTION;
+    string line;
+
+    while (std::getline(file, line)) {
+        size_t first = line.find_first_not_of(CHKWS);
+        size_t last = line.find_last_not_of(CHKWS);
+        string trimmed = (first == string::npos)
+            ? string() : line.substr(first, last - first + 1);
+
+        if (strcasecmp(trimmed.c_str(), "[KEYBOARD]") == 0) {
+            current_section = KEYBOARD_SECTION;
+            continue;
+        }
+        if (strcasecmp(trimmed.c_str(), "[MOUSE]") == 0) {
+            current_section = MOUSE_SECTION;
+            continue;
+        }
+        if (strcasecmp(trimmed.c_str(), "END") == 0) {
+            current_section = NO_CONTROLLER_SECTION;
+            continue;
+        }
+
+        if (first != string::npos && line[first] != '#') {
+            if (current_section == KEYBOARD_SECTION)
+                ksection = true;
+            else if (current_section == MOUSE_SECTION)
+                msection = true;
+        }
+    }
+
+    if (ksection && msection) {
+        set_inputini_file(inifile.c_str());
+        set_folder_config();
+    }
+
+    file.clear();
+    file.seekg(0);
+
+    string game_text;
+    bool in_game_section = false;
+    bool gsection = false;
+
+    while (std::getline(file, line)) {
+        size_t first = line.find_first_not_of(CHKWS);
+        size_t last = line.find_last_not_of(CHKWS);
+
+        string trimmed = (first == string::npos)
+            ? string() : line.substr(first, last - first + 1);
+
+        if (!in_game_section) {
+            if (strcasecmp(trimmed.c_str(), "[GAME]") == 0) {
+                in_game_section = true;
+                gsection = true;
+            }
+            continue;
+        }
+
+        if (strcasecmp(trimmed.c_str(), "END") == 0)
+            break;
+
+        // Allow option names without a leading hyphen.
+        if (first != string::npos &&
+            line[first] != '#' &&
+            line[first] != '-') {
+            line.insert(first, 1, '-');
+        }
+
+        game_text += line;
+        game_text += '\n';
+    }
+
+    // Missing or empty [GAME] means the normal command line remains in use.
+    if (!gsection || game_text.find_first_not_of(CHKNL) == string::npos)
+        return false;
+
+    if (!read_arg_text(game_text, args))
+        return false;
+
+    return !args.empty();
+}
+
+static bool is_absolute_path(const string &path)
+{
+    if (path.empty())
+        return false;
+
+    if (path[0] == '/' || path[0] == '\\')
+        return true;
+
+    // Windows drive-rooted path
+    if (path.size() >= 3 &&
+        ((path[0] >= 'A' && path[0] <= 'Z') ||
+         (path[0] >= 'a' && path[0] <= 'z')) &&
+        path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+        return true;
+
+    return false;
+}
+
+static void make_path_candidates(const string &path, const string &datadir,
+                                 vector<string> &candidates)
+{
+    candidates.clear();
+    if (path.empty())
+        return;
+
+    candidates.push_back(path);
+
+    if (!datadir.empty() && !is_absolute_path(path)) {
+        string joined = datadir;
+        if (!joined.empty() && joined[joined.size() - 1] != '/' &&
+            joined[joined.size() - 1] != '\\')
+            joined += '/';
+        joined += path;
+
+        bool duplicate = false;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (candidates[i] == joined) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+            candidates.push_back(joined);
+    }
+}
+
+static string find_datadir_arg(int argc, char **argv)
+{
+    for (int n = 1; n + 1 < argc; ++n) {
+        if (argv[n] && strcasecmp(argv[n], "-datadir") == 0 && argv[n + 1])
+            return argv[n + 1];
+    }
+    return string();
+}
+
+// If a framefile has a game level .ini with a non-empty [GAME] section, append
+// its arguments beofre the command-line options so CLI settings take precedence.
+// Preserve positional game/LDP names and protected options.
+static bool override_with_game_ini(int &argc, char **&argv,
+                      vector<string> &storage, vector<char *> &argptrs)
+{
+    if (argc < 3 || !argv[1] || !argv[2])
+        return false;
+
+    string framefile;
+    bool framefile_option_present = false;
+    for (int n = 1; n < argc; ++n) {
+        if (strcasecmp(argv[n], FRAMEFILE) == 0) {
+            framefile_option_present = true;
+            if (n + 1 < argc)
+                framefile = argv[n + 1];
+            break;
+        }
+    }
+
+    string inifile;
+    vector<string> file_args;
+    const string datadir = find_datadir_arg(argc, argv);
+    bool ini_loaded = false;
+
+    // Prefer the framefile game level location
+    if (!framefile.empty()) {
+        vector<string> candidates;
+        make_path_candidates(framefile, datadir, candidates);
+        for (size_t n = 0; n < candidates.size() && !ini_loaded; ++n) {
+            file_args.clear();
+            ini_loaded = read_game_ini(candidates[n], file_args, inifile);
+        }
+    }
+
+#ifdef BUILD_SINGE
+    // For LUA games, using 'noldp' mode, '-framefile' isn't required, so use the
+    // '-script' or '-zlua' locations to look for a game level .ini
+    if (!ini_loaded && strcasecmp(argv[1], "singe") == 0) {
+        string scriptfile;
+        for (int n = 1; n + 1 < argc; ++n) {
+            if (argv[n] &&
+                (strcasecmp(argv[n], "-script") == 0 ||
+                 strcasecmp(argv[n], "-zlua") == 0) && argv[n + 1]) {
+                scriptfile = argv[n + 1];
+                break;
+            }
+        }
+
+        if (!scriptfile.empty()) {
+            vector<string> candidates;
+            make_path_candidates(scriptfile, datadir, candidates);
+            for (size_t n = 0; n < candidates.size() && !ini_loaded; ++n) {
+                file_args.clear();
+                ini_loaded = read_game_ini(candidates[n], file_args, inifile);
+            }
+        }
+    }
+#endif
+
+    // No usable game level .ini: preserve the normal CLI arguments.
+    if (!ini_loaded)
+        return false;
+
+    char msg[512];
+    snprintf(msg, sizeof(msg),
+             "Found [GAME] in: %s - amending CLI arguments", inifile.c_str());
+    printline(msg);
+
+    notify_gamelevel_args();
+
+    // These options remain controlled by the real command line when present.
+    // Keep their option/value pairs, and remove matching entries from [GAME]
+    // so the section cannot replace them. If absent from the command line,
+    // [GAME] may still provide them normally.
+    const char *protected_options[] = {
+        "-homedir", "-datadir", "-romdir", "-ramdir", "-script", "-zlua", "-singedir"
+    };
+    const char *ignored_options[] = {
+        "-keymapfile", "-config"
+    };
+
+    vector<string> protected_args;
+    for (int n = 1; n < argc; ++n) {
+        bool protected_option = false;
+        for (size_t k = 0; k < sizeof(protected_options) / sizeof(protected_options[0]); ++k) {
+            if (strcasecmp(argv[n], protected_options[k]) == 0) {
+                protected_option = true;
+                break;
+            }
+        }
+        if (protected_option) {
+            protected_args.push_back(argv[n]);
+            if (n + 1 < argc)
+                protected_args.push_back(argv[++n]);
+        }
+    }
+
+    // These options must never be taken from the game level [GAME] section.
+    // They remain available when supplied on the original command line.
+    {
+        vector<string> filtered_args;
+        for (size_t n = 0; n < file_args.size(); ++n) {
+            bool ignored_option = false;
+            for (size_t k = 0;
+                 k < sizeof(ignored_options) / sizeof(ignored_options[0]);
+                 ++k) {
+                if (strcasecmp(file_args[n].c_str(), ignored_options[k]) == 0) {
+                    ignored_option = true;
+                    break;
+                }
+            }
+
+            if (ignored_option) {
+                // Both options take one following argument.
+                if (n + 1 < file_args.size())
+                    ++n;
+            } else {
+                filtered_args.push_back(file_args[n]);
+            }
+        }
+        file_args.swap(filtered_args);
+    }
+
+    if (!protected_args.empty()) {
+        vector<string> filtered_args;
+        for (size_t n = 0; n < file_args.size(); ++n) {
+            bool protected_option = false;
+            for (size_t k = 0; k < sizeof(protected_options) / sizeof(protected_options[0]); ++k) {
+                if (strcasecmp(file_args[n].c_str(), protected_options[k]) == 0) {
+                    protected_option = true;
+                    break;
+                }
+            }
+            if (protected_option) {
+                // These options take one following argument.
+                if (n + 1 < file_args.size())
+                    ++n;
+            } else {
+                filtered_args.push_back(file_args[n]);
+            }
+        }
+        file_args.swap(filtered_args);
+    }
+
+    // [GAME] arguments are appended first then any cli arguments are applied and can override
+    vector<string> cli_args;
+
+    for (int n = 3; n < argc; ++n) {
+        bool skip_option = false;
+
+        // FRAMEFILE and its value are rebuilt below.
+        if (strcasecmp(argv[n], FRAMEFILE) == 0) {
+            ++n;
+            continue;
+        }
+
+        // Protected options are already stored separately.
+        for (size_t k = 0;
+             k < sizeof(protected_options) / sizeof(protected_options[0]);
+             ++k) {
+            if (strcasecmp(argv[n], protected_options[k]) == 0) {
+                ++n; // Skip its value
+                skip_option = true;
+                break;
+            }
+        }
+        if (skip_option)
+            continue;
+
+        // Ignored options must not be carried over.
+        for (size_t k = 0;
+             k < sizeof(ignored_options) / sizeof(ignored_options[0]);
+             ++k) {
+            if (strcasecmp(argv[n], ignored_options[k]) == 0) {
+                ++n; // Skip its value
+                skip_option = true;
+                break;
+            }
+        }
+        if (skip_option)
+            continue;
+
+        cli_args.push_back(argv[n]);
+    }
+
+    storage.push_back(argv[0]);
+    storage.push_back(argv[1]); // Game type is still required positionally
+    storage.push_back(argv[2]); // VLDP is still required positionally
+
+    // Only rebuild -framefile when it was present
+    if (framefile_option_present) {
+        storage.push_back(FRAMEFILE);
+        storage.push_back(framefile);
+    }
+
+    storage.insert(storage.end(), protected_args.begin(), protected_args.end());
+    storage.insert(storage.end(), file_args.begin(), file_args.end());
+    storage.insert(storage.end(), cli_args.begin(), cli_args.end());
+
+    argptrs.reserve(storage.size());
+    for (size_t n = 0; n < storage.size(); ++n)
+        argptrs.push_back(const_cast<char *>(storage[n].c_str()));
+
+    argc = static_cast<int>(argptrs.size());
+    argv = argptrs.data();
+    return true;
 }
 
 // parses command line
@@ -578,6 +998,20 @@ bool parse_cmd_line(int argc, char **argv)
     bool filter = false;
     char s[400] = {0}; // in case they pass in a huge folder as part of the framefile
     int i = 0;
+    vector<string> arg_storage;
+    vector<char *> arg_pointers;
+
+    // A game level .ini can provide [GAME] arguments and folder-level config.
+    override_with_game_ini(argc, argv, arg_storage, arg_pointers);
+    g_actual_command_line.clear();
+
+    for (int i = 0; i < argc; ++i)
+    {
+        if (i > 0)
+            g_actual_command_line += " ";
+
+        g_actual_command_line += argv[i];
+    }
 
     //////////////////////////////////////////////////////////////////////////////////////
 
@@ -648,15 +1082,17 @@ bool parse_cmd_line(int argc, char **argv)
                 video::set_yuv_blue(true);
             }
             // if they are pointing to a framefile to be used by VLDP
-            else if (strcasecmp(s, "-framefile") == 0) {
-                ldp_vldp *cur_ldp =
-                    dynamic_cast<ldp_vldp *>(g_ldp); // see if the currently
-                                                     // selected LDP is VLDP
+            else if (strcasecmp(s, FRAMEFILE) == 0) {
+                ldp_vldp *cur_ldp = dynamic_cast<ldp_vldp *>(g_ldp);
                 get_next_word(s, sizeof(s));
-                // if it is a vldp, then this option has meaning and we can use
-                // it
+
                 if (cur_ldp) {
                     cur_ldp->set_framefile(s);
+#ifdef BUILD_SINGE
+                } else if (g_singe_noldp) {
+                    printline("A -framefile isn't required in singe noldp mode. "
+                              "Ignoring.");
+#endif
                 } else {
                     printerror("You can only set a framefile using VLDP as your "
                               "laserdisc player!");
@@ -707,13 +1143,12 @@ bool parse_cmd_line(int argc, char **argv)
                             set_inputini_file(s);
                     }
                 }
-
-                if (!loadini) {
+                else {
                     char e[460];
                     snprintf(e, sizeof(e), "Invalid -keymapfile file: %s [Use .ini]", s);
                     printerror(e);
                     result = false;
-                 }
+                }
             }
             // if they are defining an alternate soundtrack to be used by VLDP
             else if (strcasecmp(s, "-altaudio") == 0) {
@@ -838,6 +1273,16 @@ bool parse_cmd_line(int argc, char **argv)
                     result = false;
                 }
             }
+            else if (strcasecmp(s, "-axis-sensitivity") == 0) {
+                get_next_word(s, sizeof(s));
+		i = atoi(s);
+                if (i > 0 && i <= 5) {
+                    set_axis_sensitivity(i);
+                } else {
+                    printerror("Valid Sensitivity adjustments are: 1 - 5");
+                    result = false;
+                }
+            }
             else if (strcasecmp(s, "-haptic") == 0) {
                 bool disabled = false;
                 get_next_word(s, sizeof(s));
@@ -891,7 +1336,7 @@ bool parse_cmd_line(int argc, char **argv)
                 snprintf(s, sizeof(s), "Setting scoreboard port to %x", u);
                 printline(s);
             } else if (strcasecmp(s, "-usbscoreboard") == 0) {
-                if (g_game->m_software_scoreboard) return false;
+                if (g_game->m_software_scoreboard || g_usbinuse) return false;
                 int baud = 0;
                 int impl = 0;
                 char e[100];
@@ -929,13 +1374,57 @@ bool parse_cmd_line(int argc, char **argv)
 #endif
                     set_scoreboard(get_scoreboard() | 0x02); // Bitmapped -- enable USB SB
                     printline("Enabling USB scoreboard...");
+                    g_usbinuse = true;
                 } else {
                     printerror(e);
                     result = false;
                 }
             }
+            else if (strcasecmp(s, "-usbaux") == 0) {
+                if (g_usbinuse) return false;
+                char device_type[16] = {0};
+                int port = -1;
+                int baud = 0;
+                bool valid_type = false;
+                usb_aux::DeviceType type = usb_aux::DeviceType::USB;
+
+                get_next_word(s, sizeof(s));
+                snprintf(device_type, sizeof(device_type), "%s", s);
+                get_next_word(s, sizeof(s));
+                port = atoi(s);
+                get_next_word(s, sizeof(s));
+                baud = atoi(s);
+#ifdef WIN32
+                if (strcasecmp(device_type, "COM") == 0) {
+                    type = usb_aux::DeviceType::COM;
+                    valid_type = true;
+                }
+                if (port < 1 || port > 255) valid_type = false;
+#elif defined(LINUX)
+                if (strcasecmp(device_type, "USB") == 0) {
+                    type = usb_aux::DeviceType::USB;
+                    valid_type = true;
+                } else if (strcasecmp(device_type, "ACM") == 0) {
+                    type = usb_aux::DeviceType::ACM;
+                    valid_type = true;
+                }
+                if (port < 0 || port > 255) valid_type = false;
+#else
+                printerror("-usbaux is unsupported on this platform");
+#endif
+                if (valid_type && baud > 0 &&
+                    usb_aux::Configure(type, static_cast<unsigned int>(port),
+                                       static_cast<unsigned int>(baud))) {
+                    printline("Configured USB auxiliary output...");
+                    g_usbinuse = true;
+                } else {
+                    printerror("-usbaux requires [COM port baud] on Windows or [USB|ACM port baud] on Linux");
+                    result = false;
+                }
+            }
             else if (strcasecmp(s, "-usbserial_rts_on") == 0) {
                 set_scoreboard_usb_rts(true);
+                usb_aux::SetRTS(true);
             }
             else if (strcasecmp(s, "-scorebezel") == 0) {
                 lair *game_lair_or_sa = dynamic_cast<lair *>(g_game);
@@ -1558,6 +2047,12 @@ bool parse_cmd_line(int argc, char **argv)
             absolute_only();
 
     return (result);
+}
+
+// Pass the command line that actually ran
+std::string get_actual_command_line()
+{
+    return g_actual_command_line;
 }
 
 // copies a single word from the command line into result (a word is any group

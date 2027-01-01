@@ -30,16 +30,24 @@
 #include "../ldp-out/ldp.h"
 #include "../sound/samples.h"
 #include "../video/palette.h"
-#include "../video/video.h"
 #include "../vldp/vldp.h" // to get the vldp structs
 #include "../scoreboard/scoreboard_collection.h"
 
 #include <string>
 
+namespace video
+{
+    extern void draw_string(const char *, int, int, SDL_Surface*, SDL_Color, bool);
+    extern void set_queue_screenshot(bool);
+    extern void set_scoreboard_bezel(bool);
+    extern Uint16 get_video_height();
+    extern Uint16 get_video_width();
+}
+
 using namespace std;
 
 // by rdg2010
-#define SINGE_VERSION 3.0002 // Update this number whenever you issue a major change
+#define SINGE_VERSION 3.0003 // Update this number whenever you issue a major change
 
 #define SDL_MOUSE 100
 #define MANY_MOUSE 200
@@ -47,16 +55,6 @@ using namespace std;
 enum { KEYBD_NORMAL, KEYBD_FULL };
 enum { S_B_PLAYER1, S_B_PLAYER2 };
 enum { SINGE_SB_IMAGE, SINGE_SB_BEZEL, SINGE_SB_USB, SINGE_SB_PANEL };
-
-typedef struct singeJoyStruct {
-    int8_t slide = 5;
-    int16_t xpos;
-    int16_t ypos;
-    int16_t jrelx = 0;
-    int16_t jrely = 0;
-    int16_t xmov = 320; // signed
-    int16_t ymov = 240; // ...
-} singeJoyStruct;
 
 typedef struct singeScoreboard {
     int8_t credits = 0;
@@ -72,21 +70,27 @@ typedef struct singeScoreboard {
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// Run Singe scripts without a laserdisc/video backend - noldp mode
+extern bool g_singe_noldp;
+
 class singe : public game
 {
   public:
     singe();
-    bool init();
-    void start();
-    void shutdown();
+    bool init() override;
+    void start() override;
+    void shutdown() override;
     void enableFullAlpha();
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void OnMouseMotion(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mouseID);
-    void ControllerAxisProxy(Uint8 a, Sint16 v, Uint8 id);
-    bool handle_cmdline_arg(const char *arg);
-    void palette_calculate();
-    void repaint();
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void OnMouseMotion(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mouseID) override;
+    void ControllerAxisProxy(Uint8 a, Sint16 v, Uint8 id) override;
+    bool handle_cmdline_arg(const char *arg) override;
+    void palette_calculate() override;
+    void repaint() override;
+
+    static int select_altgame(void*, const char**, int);
+    bool set_noldp_size(int, int);
 
     void scoreboard_score(int, uint8_t);
     void scoreboard_lives(int, uint8_t);
@@ -94,10 +98,27 @@ class singe : public game
     int scoreboard_format(int);
 
     // g_ldp function wrappers (to make function pointers out of them)
-    static void enable_audio1() { g_ldp->enable_audio1(); }
-    static void enable_audio2() { g_ldp->enable_audio2(); }
-    static void disable_audio1() { g_ldp->disable_audio1(); }
-    static void disable_audio2() { g_ldp->disable_audio2(); }
+
+    static void enable_audio1()
+    {
+        g_ldp->enable_audio1();
+    }
+
+    static void enable_audio2()
+    {
+        g_ldp->enable_audio2();
+    }
+
+    static void disable_audio1()
+    {
+        g_ldp->disable_audio1();
+    }
+
+    static void disable_audio2()
+    {
+         g_ldp->disable_audio2();
+    }
+
     static void set_search_blanking(bool enabled)
     {
         g_ldp->set_search_blanking(enabled);
@@ -114,27 +135,51 @@ class singe : public game
     {
         return g_ldp->get_current_frame();
     }
-    static void pre_play() { g_ldp->pre_play(); }
-    static void pre_pause() { g_ldp->pre_pause(); }
-    static void pre_stop() { g_ldp->pre_stop(); }
+
+    static void pre_play()
+    {
+        g_ldp->pre_play();
+    }
+
+    static void pre_pause()
+    {
+        g_ldp->pre_pause();
+    }
+
+    static void pre_stop()
+    {
+        g_ldp->pre_stop();
+    }
+
     static bool pre_search(const char *cpszFrame, bool block_until_search_finished)
     {
         return g_ldp->pre_search(cpszFrame, block_until_search_finished);
     }
+
     static void framenum_to_frame(Uint32 u32Frame, char *pszFrame)
     {
         g_ldp->framenum_to_maxframe(u32Frame, pszFrame);
     }
+
     static bool pre_skip_forward(Uint32 u32Frames)
     {
         return g_ldp->pre_skip_forward(u32Frames);
     }
+
     static bool pre_skip_backward(Uint32 u32Frames)
     {
         return g_ldp->pre_skip_backward(u32Frames);
     }
-    static void pre_step_forward() { g_ldp->pre_step_forward(); }
-    static void pre_step_backward() { g_ldp->pre_step_backward(); }
+
+    static void pre_step_forward()
+    {
+         g_ldp->pre_step_forward();
+    }
+
+    static void pre_step_backward()
+    {
+        g_ldp->pre_step_backward();
+    }
 
     static bool get_es_path()
     {
@@ -144,6 +189,16 @@ class singe : public game
     static bool switch_altaudio(const char* suffix)
     {
         return g_ldp->switch_altaudio(suffix);
+    }
+
+    static bool framefile_restart(const char *filename)
+    {
+        return g_ldp->framefile_restart(filename);
+    }
+
+    static const char *get_framefile()
+    {
+        return g_ldp->get_framefile();
     }
 
     // by RDG2010
@@ -171,12 +226,6 @@ class singe : public game
     {
         singe *pSingeInstance = (singe *)pInstance;
         return pSingeInstance->get_keyboard_mode();
-    }
-
-    static void gfm_joymouse_enable(void *pInstance, bool bEnable)
-    {
-        singe *pSingeInstance = (singe *)pInstance;
-        pSingeInstance->joymouse_enable(bEnable);
     }
 
     static int gfm_number_of_mice(void *pInstance)
@@ -330,8 +379,6 @@ class singe : public game
     double singe_yratio;
     double singe_fvalue;
 
-    void ProcessJoyStruct();
-    struct singeJoyStruct g_js;
     struct singeScoreboard g_bezelboard;
 
     void set_overlaysize(uint8_t);
@@ -358,10 +405,8 @@ class singe : public game
     void player2_lives(uint8_t);
     bool bezel_is_enabled();
 
-    void joymouse_enable(bool);
     bool m_bezel_scoreboard;
     bool overlay_unmask();
-    bool singe_joymouse;
     bool singe_trace;
     bool m_crosshair;
     bool m_running;

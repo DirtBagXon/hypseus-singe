@@ -148,7 +148,7 @@ bool get_yuv_overlay_ready()
 void set_yuv_transparency(int state)
 {
     if (video::get_yuv_overlay_ready())
-        video::set_yuv_blank(state);
+        video::set_yuv_blank(state, 0);
 }
 
 }

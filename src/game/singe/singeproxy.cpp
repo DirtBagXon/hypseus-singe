@@ -22,8 +22,9 @@
 
 #include "singeproxy.h"
 #include "singe_interface.h"
+#include "../../scoreboard/usb_aux.h"
 
-#include "../../video/video.h"
+#include "../../video/yuv.h"
 #include "../../vldp/vldp_nonstd.h"
 #include "../../video/palette.h"
 #include "../../sound/sound.h"
@@ -41,8 +42,54 @@
 #include <fstream>
 #include <unordered_map>
 
+#define FLAGS_SET(bits, flag)      ((bits) |= (flag))
+#define FLAGS_CLEAR(bits, flag)    ((bits) &= ~(flag))
+#define FLAGS_HAS(bits, flag)      (((bits) & (flag)) != 0)
+#define FLAGS_ASSIGN(bits, flag, value) \
+    ((value) ? FLAGS_SET((bits), (flag)) : FLAGS_CLEAR((bits), (flag)))
+
+#define SEP_SET(flag)            FLAGS_SET(g_sepflags, flag)
+#define SEP_CLEAR(flag)          FLAGS_CLEAR(g_sepflags, flag)
+#define SEP_HAS(flag)            FLAGS_HAS(g_sepflags, flag)
+#define SEP_ASSIGN(flag,v)       FLAGS_ASSIGN(g_sepflags, flag, v)
+
+#define SPRITE_SET(s, flag)      FLAGS_SET((s).flags, flag)
+#define SPRITE_CLEAR(s, flag)    FLAGS_CLEAR((s).flags, flag)
+#define SPRITE_HAS(s, flag)      FLAGS_HAS((s).flags, flag)
+#define SPRITE_ASSIGN(s,f,v)     FLAGS_ASSIGN((s).flags, f, v)
+
 using namespace std;
 using namespace libzippp;
+
+namespace video
+{
+    extern float get_fRotateDegrees();
+    extern void set_yuv_flash();
+    extern void reset_yuv_rect();
+    extern void set_grayscale(bool);
+
+    extern void set_fRotateDegrees(float, bool);
+    extern void set_scale_h_shift(int value);
+    extern void set_scale_v_shift(int value);
+    extern void set_blendfilter(bool value);
+    extern void set_luma(bool, uint8_t);
+    extern void set_yuv_rect(float, float, float, float);
+    extern void reset_scalefactor(int, uint8_t, bool);
+
+    extern bool get_fullscreen();
+    extern void ensure_fullscreen_state(bool);
+    extern void scanline_enable(bool value);
+
+    extern void set_overlayscalemode(bool);
+    extern uint64_t get_bezelstatus();
+    extern int get_scalefactor();
+    extern void set_window_title(char*);
+    extern void set_overlay_alpha(uint8_t);
+    extern SDL_Texture *get_overlay_texture();
+    extern uint64_t set_overlaybezel(bool, bool);
+    extern void draw_srt(const char*, uint8_t, int, bool);
+    extern int vid_update_yuv_overlay (uint8_t*, uint8_t*, uint8_t*, int, int, int);
+}
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -90,8 +137,8 @@ typedef struct m_spriteType {
 } m_spriteT;
 
 typedef struct g_positionType {
-	int     mouseX[MAX_MICE] = {0};
-	int     mouseY[MAX_MICE] = {0};
+	int     mouseX[MAX_TRACT] = {0};
+	int     mouseY[MAX_TRACT] = {0};
 	Sint16  axisvalue[MAX_GAMECONTROLLER][AXIS_COUNT] = {{0}};
 } m_positionT;
 
@@ -100,6 +147,13 @@ typedef struct m_srtType {
 	int endFrame;
 	std::string text;
 } m_srtT;
+
+struct altGameEntry
+{
+	std::string name;
+	std::string title;
+	std::string framefile;
+};
 
 struct ZipMem {
 	void* data;
@@ -169,6 +223,9 @@ bool*                        g_zlfs                = nullptr;
 static vector<ZipEntry>      m_zipList;
 static vector<ZipEntry>::iterator m_iter;
 
+static constexpr const char* GAME_EXTENSIONS[] = {".singe", ".dirk", ".bin", ".lua"};
+static const std::string m_altini = "index.ini";
+
 static vector<m_srtT>       m_srt;
 static int                  m_srt_height           = 0x50;
 
@@ -177,6 +234,12 @@ static const SDL_Color m_colorTransparent = {0, 0, 0, 0};
 
 int (*g_original_prepare_frame)(uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane,
                int Ypitch, int Upitch, int Vpitch);
+
+extern bool net_send_enabled();
+extern void set_axis_mode(bool);
+extern bool g_singe_noldp;
+extern bool singe_set_noldp();
+extern void singe_noldp_size(int, int);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -188,8 +251,6 @@ SINGE_EXPORT const struct singe_out_info *singeproxy_init(const struct singe_in_
 
     g_pSingeIn = in_info;
 	
-    g_SingeOut.uVersion = SINGE_INTERFACE_API_VERSION;
-
     g_SingeOut.sep_call_lua            = sep_call_lua;
     g_SingeOut.sep_do_blit             = sep_do_blit;
     g_SingeOut.sep_do_mouse_move       = sep_do_mouse_move;
@@ -254,7 +315,7 @@ static void UpdateSRT(const std::vector<m_srtT>& subtitles, int currentFrame)
         if (currentFrame >= sub.startFrame &&
             currentFrame <= sub.endFrame)
         {
-            video::draw_srt(sub.text.c_str(), 1, m_srt_height);
+            video::draw_srt(sub.text.c_str(), 1, m_srt_height, false);
             return;
         }
 
@@ -267,7 +328,7 @@ static void UpdateSRT(const std::vector<m_srtT>& subtitles, int currentFrame)
                 currentFrame <= next.endFrame)
             {
                 ++cachedIndex;
-                video::draw_srt(next.text.c_str(), 1, m_srt_height);
+                video::draw_srt(next.text.c_str(), 1, m_srt_height, false);
                 return;
             }
         }
@@ -293,11 +354,82 @@ static void UpdateSRT(const std::vector<m_srtT>& subtitles, int currentFrame)
     if (currentFrame >= sub.startFrame &&
         currentFrame <= sub.endFrame)
     {
-        video::draw_srt(sub.text.c_str(), 1, m_srt_height);
+        video::draw_srt(sub.text.c_str(), 1, m_srt_height, false);
     }
 }
 
-bool net_send_enabled();
+static void sep_normalize(std::string& path)
+{
+    if (path.compare(0, 1, ".") == 0)
+    {
+        size_t pos = 1;
+
+        while (pos < path.size() && path[pos] == '/')
+            ++pos;
+
+        if (pos > 1)
+            path.erase(0, pos);
+    }
+
+    auto it = std::unique(path.begin(), path.end(),
+        [](char a, char b) { return a == '/' && b == '/'; });
+
+    path.erase(it, path.end());
+}
+
+static std::string sep_trim(const std::string& value)
+{
+    const size_t first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::string();
+    const size_t last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+static std::vector<altGameEntry> sep_parse_altname(const std::string& contents)
+{
+    std::vector<altGameEntry> entries;
+    size_t start = 0;
+    while (start <= contents.size())
+    {
+        size_t end = contents.find_first_of("\r\n", start);
+        if (end == std::string::npos) end = contents.size();
+        std::string line = sep_trim(contents.substr(start, end - start));
+        if (!line.empty() && line[0] != '#' && line[0] != ';')
+        {
+            const size_t first = line.find('|');
+            const size_t second = first == std::string::npos
+                ? std::string::npos : line.find('|', first + 1);
+
+            altGameEntry item;
+            item.name = sep_trim(line.substr(0, first));
+
+            if (first == std::string::npos)
+            {
+                item.title = item.name;
+            }
+            else
+            {
+                const size_t titleStart = first + 1;
+                const size_t titleLength = second == std::string::npos
+                    ? std::string::npos : second - titleStart;
+                item.title = sep_trim(line.substr(titleStart, titleLength));
+
+                if (second != std::string::npos)
+                    item.framefile = sep_trim(line.substr(second + 1));
+
+                if (item.title.empty())
+                    item.title = item.name;
+            }
+
+            if (!item.name.empty())
+                entries.push_back(item);
+        }
+        if (end == contents.size()) break;
+        start = end + 1;
+        if (contents[end] == '\r' && start < contents.size() && contents[start] == '\n') ++start;
+    }
+    return entries;
+}
 
 static unsigned char sep_byte_clip(int value)
 {
@@ -464,17 +596,12 @@ void sep_controller_set_axis(Uint8 axis, Sint16 value, Uint8 id)
 
 static void sep_die(const char *fmt, ...)
 {
-    char message[2048];
-    char temp[2048];
-
-    strcpy(message, "SINGE: ");
+    char message[2048] = {};
 
     va_list argp;
     va_start(argp, fmt);
-    vsnprintf(temp, sizeof(temp), fmt, argp);
+    vsnprintf(message, sizeof(message), fmt, argp);
     va_end(argp);
-
-    strcat(message, temp);
 
     if (m_se_grunt) {
         sound::play_saveme();
@@ -487,6 +614,62 @@ static void sep_die(const char *fmt, ...)
 
     // force (clean) shutdown
     g_pSingeIn->set_quitflag();
+}
+
+static void sep_capture_vldp()
+{
+    auto* local = g_pSingeIn->g_local_info;
+
+    if (!local) return;
+
+    if (local->prepare_frame != sep_prepare_frame_callback)
+        g_original_prepare_frame = local->prepare_frame;
+
+    local->prepare_frame = sep_prepare_frame_callback;
+}
+
+static bool sep_apply_alt_framefile(const std::string& filename)
+{
+    if (filename.empty() || !g_pSingeIn)
+    {
+        LOGE << "Recieved an empty framefile string. Proceeding with original media...";
+        return true;
+    }
+
+    const char *original = g_pSingeIn->get_framefile();
+    if (!original || !*original)
+    {
+        sep_die("Cannot resolve alternate framefile: Original framefile name was not unavailable.");
+        return false;
+    }
+
+    std::string path = filename;
+    const bool absolute = path[0] == '/' || path[0] == '\\' ||
+        (path.size() > 1 && path[1] == ':');
+
+    if (!absolute)
+    {
+        const std::string originalPath(original);
+        const size_t slash = originalPath.find_last_of("/\\");
+        if (slash != std::string::npos)
+            path = originalPath.substr(0, slash + 1) + path;
+    }
+
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file.is_open())
+    {
+        sep_die("Alternate framefile not found: %s", path.c_str());
+        return false;
+    }
+    file.close();
+
+    if (!g_pSingeIn->framefile_restart(path.c_str())) {
+        sep_die("Failed to restart with the alternate framefile: %s", path.c_str());
+        return false;
+    }
+
+    sep_capture_vldp();
+    return true;
 }
 
 void sep_call_lua(const char *func, const char *sig, ...)
@@ -575,13 +758,6 @@ void sep_call_lua(const char *func, const char *sig, ...)
         lua_pop(g_se_lua_context, popCount);
 }
 
-static void sep_capture_vldp()
-{
-    // Intercept VLDP callback
-    g_original_prepare_frame = g_pSingeIn->g_local_info->prepare_frame;
-    g_pSingeIn->g_local_info->prepare_frame = sep_prepare_frame_callback;
-}
-
 static bool sep_init_mixer()
 {
     if (!MIX_Init()) {
@@ -612,7 +788,9 @@ void sep_do_mouse_move(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mouse
     xr *= m_se_overlay_scale_x;
     yr *= m_se_overlay_scale_y;
 
-    if (mID < 0) rID += 1; // SDL_MOUSE
+    if (mID < 0) rID = 0; // SDL_MOUSE
+    rID = (rID < MAX_TRACT) ? rID : (rID % (MAX_TRACT - MAX_MICE - 1)) + MAX_MICE + 1;
+
     m_tract.mouseX[rID] = x1;
     m_tract.mouseY[rID] = y1;
 
@@ -621,7 +799,7 @@ void sep_do_mouse_move(Uint16 x, Uint16 y, Sint16 xrel, Sint16 yrel, Sint8 mouse
         debounced = true;
         return;
     }
-	
+
     sep_call_lua("onMouseMoved", "iiiii", x1, y1, xr, yr, mID);
 }
 
@@ -679,19 +857,13 @@ int sep_prepare_frame_callback(uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane
 void sep_print(const char *fmt, ...)
 {
     char message[2048];
-    char temp[2048];
 	
-    strcpy(message, "SINGE: ");
-
     va_list argp;
     va_start(argp, fmt);
-    vsnprintf(temp, sizeof(temp), fmt, argp);
+    vsnprintf(message, sizeof(message), fmt, argp);
     va_end(argp);
 	
-    strcat(message, temp);
-	
-    // Send all our output through Matt's code.
-    g_pSingeIn->printline(message);
+    LOGI << message;
 }
 
 void sep_release_vldp()
@@ -712,8 +884,15 @@ void sep_set_surface(int width, int height)
     g_se_overlay_width = width;
     g_se_overlay_height = height;
 
-    g_se_vldp_width = g_pSingeIn->g_vldp_info->w;
-    g_se_vldp_height = g_pSingeIn->g_vldp_info->h;
+    // In no-video mode use the configured SDL video dimensions as the
+    // script-visible media dimensions. Never dereference a missing VLDP API.
+    if (g_pSingeIn->g_vldp_info) {
+        g_se_vldp_width = g_pSingeIn->g_vldp_info->w;
+        g_se_vldp_height = g_pSingeIn->g_vldp_info->h;
+    } else {
+        g_se_vldp_width = g_pSingeIn->get_video_width();
+        g_se_vldp_height = g_pSingeIn->get_video_height();
+    }
 	
     if (g_se_surface == NULL)
     {
@@ -1332,12 +1511,9 @@ void sep_do_blit(SDL_Surface *srfDest)
 
 static ZipMem sep_unzip(const std::string& s)
 {
-    std::string fold = s;
+    std::string file = s;
 
-    auto it = std::unique(fold.begin(), fold.end(),
-                  [](char a, char b) { return a == '/' && b == '/'; });
-
-    fold.erase(it, fold.end());
+    sep_normalize(file);
 
     ZipMem out{nullptr, 0};
 
@@ -1348,7 +1524,7 @@ static ZipMem sep_unzip(const std::string& s)
         m_zipList = g_zf->getEntries();
 
         for (auto& entry : m_zipList) {
-            if (entry.getName().find(fold) != std::string::npos) {
+            if (entry.getName().find(file) != std::string::npos) {
                 out.data = entry.readAsBinary();
                 out.size = entry.getSize();
                 break;
@@ -1607,6 +1783,20 @@ static void sep_lua_failure(lua_State* L, const char* s)
     g_bLuaInitialized = false;
 }
 
+static int sep_set_noldp(lua_State *L)
+{
+    const bool enable = lua_gettop(L) == 0 || lua_toboolean(L, 1) != 0;
+    bool success = g_singe_noldp;
+
+    if (enable && !g_singe_noldp)
+        success = singe_set_noldp();
+
+    LOGI << "Laserdisc backend has been " << (success ? "disabled" : "enabled");
+
+    lua_pushboolean(L, success ? 1 : 0);
+    return 1;
+}
+
 void sep_altgame(const char *data)
 {
     m_altgame = data;
@@ -1645,6 +1835,7 @@ void sep_startup(const char *data)
 
     lua_register(g_se_lua_context, "hypseusGetHeight",       sep_hypseus_get_height);
     lua_register(g_se_lua_context, "hypseusGetWidth",        sep_hypseus_get_width);
+    lua_register(g_se_lua_context, "hypseusSetNoLDP",        sep_set_noldp);
 
     lua_register(g_se_lua_context, "debugPrint",             sep_debug_say);
 
@@ -1716,6 +1907,7 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "overlayLine",            sep_overlay_line);
     lua_register(g_se_lua_context, "overlayPlot",            sep_overlay_plot);
     lua_register(g_se_lua_context, "overlayBox",             sep_overlay_box);
+    lua_register(g_se_lua_context, "spriteFlip",             sep_sprite_flip);
     lua_register(g_se_lua_context, "spriteRotate",           sep_sprite_rotate);
     lua_register(g_se_lua_context, "spriteScale",            sep_sprite_scale);
     lua_register(g_se_lua_context, "spriteRotateAndScale",   sep_sprite_rotatescale);
@@ -1740,10 +1932,14 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "videoSetVolume",         sep_vldp_setvolume);
 
     // Hypseus API
+    lua_register(g_se_lua_context, "SetScriptPath",          sep_set_scriptpath);
     lua_register(g_se_lua_context, "ratioGetX",              sep_get_xratio);
     lua_register(g_se_lua_context, "ratioGetY",              sep_get_yratio);
     lua_register(g_se_lua_context, "getFValue",              sep_get_fvalue);
+    lua_register(g_se_lua_context, "setScanlines",           sep_set_scanlines);
+    lua_register(g_se_lua_context, "setFullscreen",          sep_set_fullscreen);
     lua_register(g_se_lua_context, "setOverlaySize",         sep_set_overlaysize);
+    lua_register(g_se_lua_context, "setOverlayMeld",         sep_set_overlayfuse);
     lua_register(g_se_lua_context, "setOverlayFullAlpha",    sep_set_overlayfullalpha);
     lua_register(g_se_lua_context, "setOverlayLinearScale",  sep_set_overlayscalemode);
     lua_register(g_se_lua_context, "setOverlayOpacity",      sep_set_overlayopacity);
@@ -1756,7 +1952,6 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "spriteDrawGrid",         sep_sprite_grid);
     lua_register(g_se_lua_context, "spriteRotateFrame",      sep_sprite_rotateframe);
     lua_register(g_se_lua_context, "spriteDrawRotatedFrame", sep_sprite_animate_rotated);
-    lua_register(g_se_lua_context, "spriteResetColorKey",    sep_sprite_color_rekey);
     lua_register(g_se_lua_context, "spriteLoadData",         sep_sprite_loadata);
     lua_register(g_se_lua_context, "spriteFrameHeight",      sep_sprite_height);
     lua_register(g_se_lua_context, "spriteFrameWidth",       sep_frame_width);
@@ -1765,6 +1960,7 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "rewriteStatus",          sep_lua_rewrite);
     lua_register(g_se_lua_context, "vldpGetScale",           sep_mpeg_get_scale);
     lua_register(g_se_lua_context, "vldpSetScale",           sep_mpeg_set_scale);
+    lua_register(g_se_lua_context, "vldpSetShift",           sep_mpeg_set_shift);
     lua_register(g_se_lua_context, "vldpGetRotate",          sep_mpeg_get_rotate);
     lua_register(g_se_lua_context, "vldpSetRotate",          sep_mpeg_set_rotate);
     lua_register(g_se_lua_context, "vldpFocusArea",          sep_mpeg_focus_area);
@@ -1774,6 +1970,10 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "allowSocketCall",        sep_get_netperm);
     lua_register(g_se_lua_context, "vldpFlash",              sep_mpeg_set_flash);
     lua_register(g_se_lua_context, "dofile",                 sep_doluafile);
+    lua_register(g_se_lua_context, "loadfile",               sep_loadfile);
+
+    lua_register(g_se_lua_context, "noldpSetSize",           sep_set_noldpsize);
+    lua_register(g_se_lua_context, "noldpSetFPS",            sep_set_disc_fps);
 
     lua_register(g_se_lua_context, "discAudioSuffix",        sep_audio_suffix);
     lua_register(g_se_lua_context, "musicLoad",              sep_music_load);
@@ -1794,8 +1994,38 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "scoreBezelLives",        sep_bezel_player_lives);
     lua_register(g_se_lua_context, "scoreBezelGetState",     sep_bezel_is_enabled);
     lua_register(g_se_lua_context, "controllerDoRumble",     sep_controller_rumble);
+    lua_register(g_se_lua_context, "auxSend",                sep_aux_send);
+    lua_register(g_se_lua_context, "auxSetOutput",           sep_aux_set_output);
+    lua_register(g_se_lua_context, "auxIsConnected",         sep_aux_is_connected);
     lua_register(g_se_lua_context, "controllerIsValid",      sep_controller_valid);
-    lua_register(g_se_lua_context, "joyMouseEnable",         sep_joymouse_enable);
+    lua_register(g_se_lua_context, "joyMouseDisable",        sep_joymouse_disable);
+
+    // KarisEngine
+    lua_register(g_se_lua_context, "dirkSetGameName",        sep_set_gamename);
+    lua_register(g_se_lua_context, "dirkSetScriptPath",      sep_set_scriptpath);
+    lua_register(g_se_lua_context, "dirkGetScriptPath",      sep_get_scriptpath);
+    lua_register(g_se_lua_context, "dirkSetFullscreen",      sep_set_fullscreen);
+    lua_register(g_se_lua_context, "dirkGetFullscreen",      sep_get_fullscreen);
+    lua_register(g_se_lua_context, "dirkSetVolumeVldp",      sep_vldp_setvolume);
+    lua_register(g_se_lua_context, "dirkGetVolumeVldp",      sep_vldp_getvolume);
+    lua_register(g_se_lua_context, "dirkSetVolumeNonVldp",   sep_sound_setvolume);
+    lua_register(g_se_lua_context, "dirkGetVolumeNonVldp",   sep_sound_getvolume);
+    lua_register(g_se_lua_context, "dirkSetScanlines",       sep_set_scanlines);
+    lua_register(g_se_lua_context, "dirkGetScanlines",       sep_get_scanlines);
+    lua_register(g_se_lua_context, "dirkSetBezelIndex",      sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetBezelIndex",      sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetBezelCount",      sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkSetGenerateLog",     sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetGenerateLog",     sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetSubtitleCount",   sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetSubtitleIndex",   sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkSetSubtitleIndex",   sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetSubtitleSize",    sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetAudioTrackIndex", sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkSetAudioTrackIndex", sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetAudioTrackCount", sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkGetAudioTrackName",  sep_invalid_stub);
+    lua_register(g_se_lua_context, "dirkKimmyLogo",          sep_invalid_stub);
 
     // by RDG2010
     lua_register(g_se_lua_context, "keyboardGetMode",        sep_keyboard_get_mode);
@@ -1817,6 +2047,7 @@ void sep_startup(const char *data)
     lua_register(g_se_lua_context, "videoRotate",            sep_invalid_api_call);
     lua_register(g_se_lua_context, "videoRotateAndScale",    sep_invalid_api_call);
     lua_register(g_se_lua_context, "videoScale",             sep_invalid_api_call);
+    lua_register(g_se_lua_context, "spriteResetColorKey",    sep_invalid_stub);
 
     lua_register(g_se_lua_context, "spriteAnimGetFrame",     sep_sprite_get_frame);
     lua_register(g_se_lua_context, "spriteAnimIsPlaying",    sep_sprite_playing);
@@ -1851,36 +2082,123 @@ void sep_startup(const char *data)
              SEP_SET(SEP_ROM_ZIP);
              m_zipList = g_zf->getEntries();
              g_zipFile = data;
-             std::string startup;
 
-             sep_print("Loading ZIP based ROM");
-
-             for (m_iter = m_zipList.begin(); m_iter != m_zipList.end(); ++m_iter) {
-                 ZipEntry entry = *m_iter;
-                 std::string name = entry.getName();
-                 pos = m_scriptpath.find_last_of("/");
-#ifdef WIN32
-                 if (pos == (size_t)-1)
-                     pos = m_scriptpath.find_last_of("\\");
-#endif
-                 std::string s = m_scriptpath.substr(++pos);
-
-                 if (!m_altgame.empty()) s = m_altgame + ".singe";
-                 else {
-                     size_t period = s.find_last_of('.');
-                     if (period != std::string::npos) {
-                         s.replace(period, s.length() - period, ".singe");
+             std::vector<altGameEntry> altGames;
+             std::string altFramefile;
+             if (m_altgame.empty())
+             {
+                 for (auto& entry : m_zipList)
+                 {
+                     if (entry.getName() == m_altini)
+                     {
+                         void* buffer = entry.readAsBinary();
+                         int altSize = entry.getSize();
+                         if (buffer && altSize > 0)
+                         {
+                             std::string contents(static_cast<const char*>(buffer),
+                                                  static_cast<size_t>(altSize));
+                             delete[] static_cast<char*>(buffer);
+                             altGames = sep_parse_altname(contents);
+                         }
+                         else if (buffer) delete[] static_cast<char*>(buffer);
+                         break;
                      }
                  }
 
-                 startup = s;
+                 if (altGames.size() == 1)
+                 {
+                     m_altgame = altGames.front().name;
+                     altFramefile = altGames.front().framefile;
+                     sep_print("Using alternative game name from %s: %s",
+                               m_altini.c_str(), m_altgame.c_str());
+                 }
+                 else if (altGames.size() > 1 && g_pSingeIn->select_altgame)
+                 {
+                     std::vector<const char*> titles;
+                     titles.reserve(altGames.size());
+                     for (const auto& item : altGames) titles.push_back(item.title.c_str());
+                     int choice = g_pSingeIn->select_altgame(g_pSingeIn->pSingeInstance,
+                                     titles.data(), static_cast<int>(titles.size()));
 
-                 if (name.find(s) != std::string::npos) {
-                     init = (const char*)entry.readAsBinary();
-                     size = entry.getSize();
-                     break;
+                     if (choice < 0 || choice >= static_cast<int>(altGames.size()))
+                     {
+                         g_pSingeIn->set_quitflag();
+                         g_bLuaInitialized = false;
+                         m_zipList.clear();
+                         g_zf->close();
+                         return;
+                     }
+                     m_altgame = altGames[choice].name;
+                     altFramefile = altGames[choice].framefile;
+                     sep_print("Selected alternative game from %s: %s (%s)",
+                               m_altini.c_str(), m_altgame.c_str(),
+                               altGames[choice].title.c_str());
                  }
              }
+
+             if (!altFramefile.empty())
+             {
+                 if (!sep_apply_alt_framefile(altFramefile)) {
+                     g_bLuaInitialized = false;
+                     m_zipList.clear();
+                     g_zf->close();
+                     return;
+                 }
+             }
+
+             std::string startup;
+             sep_print("Loading ZIP based ROM");
+
+             std::string s = m_scriptpath.substr(
+                 m_scriptpath.find_last_of("/\\") == std::string::npos
+                     ? 0 : m_scriptpath.find_last_of("/\\") + 1);
+
+             std::string base;
+
+             if (!m_altgame.empty())
+                 base = m_altgame;
+             else
+             {
+                 size_t period = s.find_last_of('.');
+                 base = (period != std::string::npos) ? s.substr(0, period) : s;
+             }
+
+             for (const char* ext : GAME_EXTENSIONS)
+             {
+                 if (!startup.empty())
+                     startup += ", ";
+
+                 startup += base + ext;
+             }
+
+             std::vector<std::string> candidates;
+
+             for (const char* ext : GAME_EXTENSIONS) {
+                 candidates.push_back(base + ext);
+             }
+
+             for (const std::string& candidate : candidates) {
+                 for (m_iter = m_zipList.begin(); m_iter != m_zipList.end(); ++m_iter)
+                 {
+                     ZipEntry entry = *m_iter;
+                     std::string name = entry.getName();
+
+                     size_t slash = name.find_last_of("/\\");
+                     std::string entryName = (slash == std::string::npos)
+                             ? name : name.substr(slash + 1);
+
+                     if (entryName == candidate) {
+                         startup = name;
+                         init = (const char*)entry.readAsBinary();
+                         size = entry.getSize();
+                         break;
+                     }
+                 }
+
+                 if (init != NULL)
+                     break;
+             }
+
              m_zipList.clear();
              sep_set_rampath();
              g_zf->close();
@@ -1891,7 +2209,7 @@ void sep_startup(const char *data)
                     sep_lua_failure(g_se_lua_context, startup.c_str());
 
              } else {
-                LOGE << sep_fmt("Startup singe file (%s) not found in %s!", startup.c_str(), data);
+                LOGE << sep_fmt("Startup files (%s) not found in %s!", startup.c_str(), data);
                 sep_lua_failure(g_se_lua_context, startup.c_str());
              }
 
@@ -1913,6 +2231,11 @@ void sep_startup(const char *data)
 
         if (luaL_dofile(g_se_lua_context, data) != 0)
             sep_lua_failure(g_se_lua_context, NULL);
+    }
+
+    if (*g_se_uDiscFPKS == 0) {
+        LOGE << "No FPS set: Ensure you define one via the API";
+        g_pSingeIn->set_quitflag();
     }
 }
 
@@ -1997,6 +2320,13 @@ static int sep_audio_control(lua_State *L)
   return 0;
 }
 
+static int sep_invalid_stub(lua_State *L)
+{
+  lua_pushnumber(L, 0);
+  return 1;
+}
+
+
 static int sep_pseudo_audio_call(lua_State *L)
 {
   LOGW << sep_fmt("Use the discAudioSuffix() API call");
@@ -2025,11 +2355,9 @@ static int sep_change_speed(lua_State *L)
   int n = lua_gettop(L);
   
   if (n == 2)
-    if (lua_isnumber(L, 1))
-      if (lua_isnumber(L, 2))
-	  {
-        g_pSingeIn->pre_change_speed(lua_tonumber(L, 1), lua_tonumber(L, 2));
-	  }
+      if (lua_isnumber(L, 1))
+          if (lua_isnumber(L, 2))
+              g_pSingeIn->pre_change_speed(lua_tonumber(L, 1), lua_tonumber(L, 2));
 
   return 0;
 }
@@ -2263,9 +2591,29 @@ static int sep_get_overlay_width(lua_State *L)
     return 1;
 }
 
+static int sep_set_noldpsize(lua_State *L)
+{
+    int n = lua_gettop(L);
+
+    if (g_singe_noldp && n == 2) {
+       if (lua_isnumber(L, 1)) {
+           if (lua_isnumber(L, 2))
+           {
+               const int w = std::min(SINGE_WINDOW_MAX, std::max(SINGE_WINDOW_MIN,
+				       (int)lua_tonumber(L, 1)));
+               const int h = std::min(SINGE_WINDOW_MAX, std::max(SINGE_WINDOW_MIN,
+				       (int)lua_tonumber(L, 2)));
+               singe_noldp_size(w, h);
+            }
+        }
+    }
+
+    return 0;
+}
+
 static int sep_mpeg_get_height(lua_State *L)
 {
-    lua_pushnumber(L, g_pSingeIn->g_vldp_info->h);
+    lua_pushnumber(L, g_pSingeIn->g_vldp_info ? g_pSingeIn->g_vldp_info->h : g_se_vldp_height);
     return 1;
 }
 
@@ -2291,6 +2639,38 @@ static int sep_mpeg_set_scale(lua_State *L)
         video::reset_scalefactor(scale, 0, false);
         throttle = now;
         result = true;
+    }
+
+    lua_pushboolean(L, result);
+    return 1;
+}
+
+static int sep_mpeg_set_shift(lua_State *L)
+{
+    static double throttle = 0;
+    double now = (double)clock() / CLOCKS_PER_SEC;
+    bool result = false;
+    const int max = 100, min = -100;
+
+    if ((now - throttle) < 0.015) {
+        lua_pushboolean(L, result);
+        return 1;
+    }
+
+    int n = lua_gettop(L);
+
+    if (n == 2) {
+        if (lua_isnumber(L, 1)) {
+            int x = lua_tonumber(L, 1);
+            if (lua_isnumber(L, 2)) {
+                int y = lua_tonumber(L, 2);
+                if ((x < min) || (x > max) || (y < min) || (y > max)) {
+                    video::set_scale_h_shift(x);
+                    video::set_scale_v_shift(y);
+                    result = true;
+                }
+            }
+        }
     }
 
     lua_pushboolean(L, result);
@@ -2623,6 +3003,13 @@ static int sep_set_overlayopacity(lua_State *L)
     return 0;
 }
 
+static int sep_set_overlayfuse(lua_State *L)
+{
+   sep_fullalpha_overlay();
+   video::set_overlayscalemode(true);
+   return 0;
+}
+
 static int sep_set_overlayfullalpha(lua_State *L)
 {
    sep_fullalpha_overlay();
@@ -2677,7 +3064,7 @@ static int sep_draw_transparent(lua_State *L)
 
 static int sep_mpeg_get_width(lua_State *L)
 {
-    lua_pushnumber(L, g_pSingeIn->g_vldp_info->w);
+    lua_pushnumber(L, g_pSingeIn->g_vldp_info ? g_pSingeIn->g_vldp_info->w : g_se_vldp_width);
     return 1;
 }
 
@@ -2733,7 +3120,7 @@ static int sep_banner(lua_State *L)
                     height = h;
 
             }
-            video::draw_srt(txt, 1, height);
+            video::draw_srt(txt, 1, height, false);
          }
 
     return 0;
@@ -2832,6 +3219,43 @@ static int sep_get_netperm(lua_State *L)
     return 1;
 }
 
+static int sep_set_scanlines(lua_State *L)
+{
+    int n = lua_gettop(L);
+
+    if (n == 1)
+        if (lua_isboolean(L, 1)) {
+            const bool state = lua_toboolean(L, 1);
+            video::scanline_enable(state);
+            SEP_ASSIGN(SEP_SCANLINES, state);
+	}
+
+    return 0;
+}
+
+static int sep_get_scanlines(lua_State *L)
+{
+    lua_pushboolean(L, SEP_HAS(SEP_SCANLINES));
+    return 1;
+}
+
+static int sep_set_fullscreen(lua_State *L)
+{
+    int n = lua_gettop(L);
+
+    if (n == 1)
+        if (lua_isboolean(L, 1))
+            video::ensure_fullscreen_state(lua_toboolean(L, 1));
+
+    return 0;
+}
+
+static int sep_get_fullscreen(lua_State *L)
+{
+    lua_pushboolean(L, video::get_fullscreen());
+    return 1;
+}
+
 static int sep_screenshot(lua_State *L)
 {
     static int last = 0;
@@ -2893,7 +3317,7 @@ static int sep_subtitle_enable(lua_State *L)
             SEP_ASSIGN(SEP_SRT_DISPLAY, lua_toboolean(L, 1));
 
             if (!SEP_HAS(SEP_SRT_DISPLAY))
-                video::draw_srt("-", 2, -1);
+                video::draw_srt("-", 2, -1, false);
         }
 
     return 0;
@@ -2902,7 +3326,7 @@ static int sep_subtitle_enable(lua_State *L)
 static int sep_subtitle_clear(lua_State *L)
 {
     // immediate clear of timer
-    video::draw_srt("-", 2, -1);
+    video::draw_srt("-", 2, -1, false);
 
     return 0;
 }
@@ -3025,9 +3449,11 @@ static int sep_skip_to_frame(lua_State *L)
           g_pSingeIn->framenum_to_frame(lua_tonumber(L, 1), s);
           g_pSingeIn->pre_search(s, true);
           g_pSingeIn->pre_play();
+
           SEP_CLEAR(SEP_PAUSE_STATE);
       }
   }
+
   return 0;
 }
 
@@ -3271,31 +3697,6 @@ static int sep_music_play(lua_State *L)
   return 1;
 }
 
-static int sep_sprite_color_rekey(lua_State *L)
-{
-  int n = lua_gettop(L);
-  int id = -1;
-
-  if (n == 2) {
-      if (lua_isboolean(L, 1)) {
-          if (lua_isnumber(L, 2)) {
-              id = lua_tonumber(L, 2);
-          }
-      }
-
-      if (!sep_sprite_valid(L, id, m_sprites[id].present, __func__)) return 0;
-
-      if (!SPRITE_HAS(m_sprites[id], SPR_NOKEY))
-          SPRITE_ASSIGN(m_sprites[id], SPR_REKEY, lua_toboolean(L, 1));
-  }
-
-  if (id < 0) {
-      sep_trace(L);
-      sep_die("spriteReSetColorKey Failed!");
-  }
-  return 0;
-}
-
 static int sep_sprite_animate(lua_State *L)
 {
   int n = lua_gettop(L);
@@ -3491,7 +3892,6 @@ static int sep_sprite_draw(lua_State *L)
                       m_sprites[id].frame = sep_copy_surface(m_sprites[id].animation->frames[m_sprites[id].flow], NULL);
                       SDL_DestroySurface(m_sprites[id].present);
                       m_sprites[id].present = rotozoomSurfaceXY(m_sprites[id].frame, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-                      if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].present, true, 0x0);
                   }
               }
 
@@ -3663,7 +4063,6 @@ static int sep_sprite_loadata(lua_State *L)
                 SPRITE_SET(sprite, SPR_GFX);
                 sprite.frame = NULL;
                 sprite.animation = NULL;
-                if (!SEP_HAS(SEP_COLORKEY)) SPRITE_SET(sprite, SPR_NOKEY);
 
                 m_sprites.push_back(sprite);
                 result = m_sprites.size() - 1;
@@ -3766,8 +4165,6 @@ static int sep_sprite_load(lua_State *L)
            SPRITE_SET(sprite, SPR_GFX);
            sprite.frame = NULL;
 
-           if (!SEP_HAS(SEP_COLORKEY)) SPRITE_SET(sprite, SPR_NOKEY);
-
            m_sprites.push_back(sprite);
            result = m_sprites.size() - 1;
 
@@ -3853,7 +4250,6 @@ static int sep_sprite_loadframes(lua_State *L)
                 sprite.store = sep_copy_surface(temp, NULL);
                 sprite.present = temp;
                 sprite.animation = NULL;
-                if (!SEP_HAS(SEP_COLORKEY)) SPRITE_SET(sprite, SPR_NOKEY);
 
                 m_sprites.push_back(sprite);
                 result = m_sprites.size() - 1;
@@ -3966,7 +4362,6 @@ static int sep_sprite_rotateframe(lua_State *L)
 
                   SDL_DestroySurface(m_sprites[id].frame);
                   m_sprites[id].frame = rotozoomSurfaceXY(temp, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-                  if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].frame, true, 0x0);
                   SDL_DestroySurface(temp);
               }
           }
@@ -3975,6 +4370,34 @@ static int sep_sprite_rotateframe(lua_State *L)
 
   if (id < 0) {
       sep_die("spriteRotateFrame Failed!");
+  }
+  return 0;
+}
+
+static int sep_sprite_flip(lua_State *L)
+{
+  int n = lua_gettop(L);
+  int id = -1;
+
+  if (n == 2) {
+      if (lua_isnumber(L, 1)) {
+          if (lua_isnumber(L, 2)) {
+              id = lua_tonumber(L, 2);
+              if (!sep_sprite_valid(L, id, m_sprites[id].store, __func__)) return 0;
+              int dir = lua_tonumber(L, 1);
+              dir = (dir >= 0 && dir <= 3) ? dir : 0;
+              if (dir) {
+                  if (SDL_FlipSurface(m_sprites[id].present, (SDL_FlipMode)dir)) {
+                  }
+                  else id = -1;
+              }
+          }
+      }
+  }
+
+  if (id < 0) {
+      sep_trace(L);
+      sep_die("spriteFlip Failed!");
   }
   return 0;
 }
@@ -3994,7 +4417,6 @@ static int sep_sprite_rotate(lua_State *L)
               m_sprites[id].angle = a;
               SDL_DestroySurface(m_sprites[id].present);
               m_sprites[id].present = rotozoomSurfaceXY(m_sprites[id].store, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-              if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].present, true, 0x0);
           }
       }
   }
@@ -4030,7 +4452,7 @@ static int sep_sprite_scale(lua_State *L)
               m_sprites[id].scaleY = y;
               SDL_DestroySurface(m_sprites[id].present);
               m_sprites[id].present = rotozoomSurfaceXY(m_sprites[id].store, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-              if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].present, true, 0x0);
+
           }
       }
   }
@@ -4069,7 +4491,6 @@ static int sep_sprite_rotatescale(lua_State *L)
                   m_sprites[id].scaleY = y;
                   SDL_DestroySurface(m_sprites[id].present);
                   m_sprites[id].present = rotozoomSurfaceXY(m_sprites[id].store, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-                  if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].present, true, 0x0);
               }
           }
       }
@@ -4096,7 +4517,6 @@ static int sep_sprite_quality(lua_State *L)
               SPRITE_ASSIGN(m_sprites[id], SPR_SMOOTH, s);
               SDL_DestroySurface(m_sprites[id].present);
               m_sprites[id].present = rotozoomSurfaceXY(m_sprites[id].store, 360 - m_sprites[id].angle, m_sprites[id].scaleX, m_sprites[id].scaleY, SPRITE_HAS(m_sprites[id], SPR_SMOOTH));
-              if (SPRITE_HAS(m_sprites[id], SPR_REKEY)) SDL_SetSurfaceColorKey(m_sprites[id].present, true, 0x0);
           }
       }
   }
@@ -4369,13 +4789,13 @@ static int sep_stop(lua_State *L)
     return 0;
 }
 
-static int sep_joymouse_enable(lua_State *L)
+static int sep_joymouse_disable(lua_State *L)
 {
     int n = lua_gettop(L);
 
     if (n == 1) {
         if (lua_isboolean(L, 1))
-            g_pSingeIn->cfm_joymouse_enable(g_pSingeIn->pSingeInstance, lua_toboolean(L, 1));
+            set_axis_mode(!lua_toboolean(L, 1));
     }
 
     return 0;
@@ -4409,11 +4829,9 @@ static int sep_get_mouse_position(lua_State *L)
 
     if (n == 1) {
         if (lua_isnumber(L, 1)) {
-            m = lua_tonumber(L, 1);
-            if ((m < 0) || (m >= MAX_MICE)) {
-                sep_die("Invalid mouse specified");
-                return 0;
-            }
+            m = std::max(0, static_cast<int>(lua_tonumber(L, 1)));
+            if (m > MAX_TRACT - 1)
+                m = (m % (MAX_TRACT - MAX_MICE - 1)) + MAX_MICE + 1;
             x = m_tract.mouseX[m];
             y = m_tract.mouseY[m];
             result = true;
@@ -4425,6 +4843,65 @@ static int sep_get_mouse_position(lua_State *L)
     lua_pushinteger(L, x);
     lua_pushinteger(L, y);
     return 2;
+}
+
+/*
+ * -- Turn on the physical shoot lamp
+ * auxSetOutput("shoot_lamp", true)
+ *
+ * -- Report a target hit
+ * auxSend("target_hit", 3)
+ *
+ * -- Set an external motor's speed
+ * auxSend("motor_speed", 75)
+ *
+ * -- Turn the lamp off
+ * auxSetOutput("shoot_lamp", false)
+ */
+
+static bool sep_aux_ensure_connected()
+{
+    if (!usb_aux::IsEnabled())
+        return false;
+    if (!usb_aux::IsConnected())
+        usb_aux::Init();
+    return usb_aux::IsConnected();
+}
+
+static int sep_aux_send(lua_State *L)
+{
+    bool result = false;
+    if (lua_gettop(L) == 2 && lua_isstring(L, 1) &&
+        (lua_isstring(L, 2) || lua_isnumber(L, 2)))
+    {
+        const char *name = lua_tostring(L, 1);
+        const char *value = lua_tostring(L, 2);
+        if (sep_aux_ensure_connected())
+            result = usb_aux::SendCommand("EVENT", name, value);
+    }
+    lua_pushboolean(L, result);
+    return 1;
+}
+
+static int sep_aux_set_output(lua_State *L)
+{
+    bool result = false;
+    if (lua_gettop(L) == 2 && lua_isstring(L, 1) && lua_isboolean(L, 2))
+    {
+        const char *name = lua_tostring(L, 1);
+        const char *value = lua_toboolean(L, 2) ? "1" : "0";
+        if (sep_aux_ensure_connected())
+            result = usb_aux::SendCommand("OUTPUT", name, value);
+    }
+    lua_pushboolean(L, result);
+    return 1;
+}
+
+static int sep_aux_is_connected(lua_State *L)
+{
+    (void)L;
+    lua_pushboolean(L, usb_aux::IsConnected());
+    return 1;
 }
 
 static int sep_controller_axis(lua_State *L)
@@ -4595,6 +5072,17 @@ static int sep_controller_button(lua_State *L)
     return 1;
 }
 
+static int sep_set_scriptpath(lua_State *L)
+{
+    int n = lua_gettop(L);
+
+    if (n == 1)
+        if (lua_isstring(L, 1))
+            m_scriptpath = lua_tostring(L, 1);
+
+    return 0;
+}
+
 static int sep_get_scriptpath(lua_State *L)
 {
     lua_pushstring(L, m_scriptpath.c_str());
@@ -4728,8 +5216,8 @@ static int sep_singe_quit(lua_State *L)
 	* 
 	*/
 
-	m_se_grunt = false;
-	sep_die("User requested a quit.");
+	sep_print("User requested a quit.");
+	g_pSingeIn->set_quitflag();
 	return 0;
 }
 // by RDG2010
@@ -4989,69 +5477,147 @@ static int sep_sound_setvolume(lua_State *L)
 
 static int sep_doluafile(lua_State *L)
 {
-        int n = lua_gettop(L);
+    int n = lua_gettop(L);
 
-        if (n == 1)
+    if (n == 1)
+    {
+        const char *fname = luaL_optstring(L, 1, NULL);
+
+        if (!SEP_HAS(SEP_ROM_ZIP)) {
+
+            if (luaL_dofile(L, fname) != 0)
+                sep_die("error compiling script: %s", lua_tostring(L, -1));
+
+            return 0;
+        }
+
+        std::string file = fname;
+        std::string found;
+
+        sep_normalize(file);
+
+        if (!g_zf->isOpen()) g_zf->open(ZipArchive::ReadOnly);
+
+        if (!g_zf->isOpen())
+            return 0;
+
+        int size = 0;
+        char* entry = nullptr;
+
+        m_zipList = g_zf->getEntries();
+
+        for (m_iter = m_zipList.begin(); m_iter != m_zipList.end(); ++m_iter) {
+
+            ZipEntry zipEntry = *m_iter;
+            std::string name = zipEntry.getName();
+
+            if (name.find(file) != std::string::npos) {
+                entry = static_cast<char*>(zipEntry.readAsBinary());
+                size = zipEntry.getSize();
+                found = name;
+                break;
+            }
+        }
+
+        m_zipList.clear();
+        if (!*g_zlfs) g_zf->close();
+
+        if (!entry || size <= 0) {
+            sep_print("Zip entry: %s", fname);
+            sep_die("error loading file from Zip: %s", fname);
+            return 0;
+        }
+
+        int loadStatus = luaL_loadbuffer(L, entry, size, g_zipFile);
+
+        delete[] entry;
+
+        if (loadStatus == 0)
         {
-            const char *fname = luaL_optstring(L, 1, NULL);
+            if (lua_pcall(L, 0, 0, 0) != 0)
+                sep_die("error compiling script: %s: %s", found.c_str(), lua_tostring(L, -1));
+        }
+        else
+            sep_die("error loading file from Zip: %s", lua_tostring(L, -1));
+   }
 
-            if (!SEP_HAS(SEP_ROM_ZIP)) {
+   return 0;
+}
 
-                if (luaL_dofile(L, fname) != 0)
-                    sep_die("error compiling script: %s", lua_tostring(L, -1));
+static int sep_loadfile(lua_State *L)
+{
+    const char *fname = luaL_optstring(L, 1, NULL);
+    int status;
 
-                return 0;
-            }
+    if (!SEP_HAS(SEP_ROM_ZIP)) {
+        status = luaL_doloadfile(L, fname);
+        if (status == 0)
+            return 1;
 
-            std::string file = fname;
-            std::string found;
+        lua_pushnil(L);
+        lua_insert(L, -2);
+        return 2;
+    }
 
-            if (!g_zf->isOpen()) g_zf->open(ZipArchive::ReadOnly);
+    if (fname == NULL) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "cannot load stdin from a ZIP archive");
+        return 2;
+    }
 
-            if (!g_zf->isOpen())
-                return 0;
+    std::string file = fname;
+    std::string found;
 
-            int size = 0;
-            char* entry = nullptr;
+    sep_normalize(file);
 
-            m_zipList = g_zf->getEntries();
+    if (!g_zf->isOpen())
+        g_zf->open(ZipArchive::ReadOnly);
 
-            for (m_iter = m_zipList.begin(); m_iter != m_zipList.end(); ++m_iter) {
+    if (!g_zf->isOpen()) {
+        lua_pushnil(L);
+        lua_pushfstring(L, "cannot open ZIP archive while loading %s", fname);
+        return 2;
+    }
 
-                ZipEntry zipEntry = *m_iter;
-                std::string name = zipEntry.getName();
+    int size = 0;
+    char *entry = nullptr;
 
-                if (name.find(file) != std::string::npos) {
-                    entry = static_cast<char*>(zipEntry.readAsBinary());
-                    size = zipEntry.getSize();
-                    found = name;
-                    break;
-                }
-            }
+    m_zipList = g_zf->getEntries();
 
-            m_zipList.clear();
-            if (!*g_zlfs) g_zf->close();
+    for (m_iter = m_zipList.begin(); m_iter != m_zipList.end(); ++m_iter) {
+        ZipEntry zipEntry = *m_iter;
+        std::string name = zipEntry.getName();
 
-            if (!entry || size <= 0) {
-                sep_print("Zip entry: %s", fname);
-                sep_die("error loading file from Zip: %s", fname);
-                return 0;
-            }
+        if (name.find(file) != std::string::npos) {
+            entry = static_cast<char *>(zipEntry.readAsBinary());
+            size = zipEntry.getSize();
+            found = name;
+            break;
+        }
+    }
 
-            int loadStatus = luaL_loadbuffer(L, entry, size, g_zipFile);
+    m_zipList.clear();
+    if (!*g_zlfs)
+        g_zf->close();
 
-            delete[] entry;
+    if (!entry || size <= 0) {
+        delete[] entry;
+        lua_pushnil(L);
+        lua_pushfstring(L, "cannot load ZIP entry: %s", fname);
+        return 2;
+    }
 
-            if (loadStatus == 0)
-            {
-                if (lua_pcall(L, 0, 0, 0) != 0)
-                    sep_die("error compiling script: %s: %s", found.c_str(), lua_tostring(L, -1));
-            }
-            else
-                sep_die("error loading file from Zip: %s", lua_tostring(L, -1));
-       }
+    std::string chunkname = "@" + found;
+    status = luaL_loadbuffer(L, entry, size, chunkname.c_str());
 
-       return 0;
+    delete[] entry;
+
+    if (status == 0)
+        return 1;
+
+    lua_pushnil(L);
+    lua_insert(L, -2);
+    return 2;
 }
 
 static int sep_bezel_loaded(lua_State *L)

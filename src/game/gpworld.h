@@ -56,26 +56,32 @@ class gpworld : public game
   public:
 
     typedef enum {
+        SHIFTER_NONE, SHIFTER_OVERLAY, SHIFTER_USB
+    } GPWorldShifter;
+
+    typedef enum {
         S_GP_ENG1, S_GP_ENG2, S_GP_CRASH, S_GP_COUNT, S_GP_START,
         S_GP_COIN, S_GP_DINK, S_GP_TIRE, S_GP_GEAR, S_GP_REV
     } GPWorldSound;
 
     gpworld();
-    void do_irq(unsigned int);                    // does an IRQ tick
-    void do_nmi();                                // does an NMI tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    Uint8 port_read(Uint16 port);                 // read from port
-    void port_write(Uint16 port, Uint8 value);    // write to a port
-    virtual void input_enable(Uint8, Sint8);
-    virtual void input_disable(Uint8, Sint8);
-    bool set_bank(Uint8, Uint8);
-    void palette_calculate();
-    void repaint(); // function to repaint video
+    bool init() override;
+    void shutdown() override;
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    void do_nmi() override;                       // does an NMI tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    Uint8 port_read(Uint16 port) override;        // read from port
+    void port_write(Uint16, Uint8) override;      // write to a port
+    virtual void input_enable(Uint8, Sint8) override;
+    virtual void input_disable(Uint8, Sint8) override;
+    bool set_bank(Uint8, Uint8) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
     static constexpr int max_sprites = 0x30000;
     virtual void write_ldp(Uint8, Uint16);
     virtual Uint8 read_ldp(Uint16);
-    void set_preset(int);
+    void set_preset(int) override;
 
   protected:
     void align();
@@ -98,7 +104,7 @@ class gpworld : public game
     Uint8 ign;
     bool nmie;
     bool m_align;
-    bool m_shifter;
+    Uint8 m_shifter;
     Uint8 banks[7];
 
     const Uint8 gear[6][8] = {

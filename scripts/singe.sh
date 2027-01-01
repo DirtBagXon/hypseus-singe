@@ -58,18 +58,6 @@ while [[ $# -gt 0 ]]; do
         TOPOVERLAY="-overlaybezel"
         shift
         ;;
-      -rotate)
-        ROTATE="-rotate 90"
-        shift
-        ;;
-      -scale)
-        SCALE="-scalefactor 90"
-        shift
-        ;;
-      -scanlines)
-        SCANLINES="-scanlines"
-        shift
-        ;;
       *)
         POSITIONAL+=("$1")
         shift
@@ -83,12 +71,12 @@ set -- "${POSITIONAL[@]}"
 if [ -z $1 ] ; then
 	echo "Specify a game to try: " | STDERR
 	echo
-	echo "$0 [-fullscreen] [-8bit] [-blanking] [-blend] [-linear] [-gamepad] [-grabmouse] [-scanlines] [-scale] <gamename>" | STDERR
+	echo "$0 [-fullscreen] [-8bit] [-blanking] [-blend] [-linear] [-gamepad] [-grabmouse] <gamename>" | STDERR
 	echo
 
         echo "Games available: "
 	for game in $(ls $HYPSEUS_SHARE/singe/); do
-		if [ $game != "actionmax" ] && [ $game != "Framework" ]; then
+		if [ $game != "FrameworkKimmy" ] && [ $game != "Framework" ]; then
 			installed="$installed $game"
 		fi
         done
@@ -140,9 +128,6 @@ $BLEND \
 $GAMEPAD \
 $GRABMOUSE \
 $LOG \
-$ROTATE \
-$SCANLINES \
-$SCALE \
 $ALPHA \
 $EIGHTBIT \
 $TOPOVERLAY \

@@ -27,6 +27,7 @@
 #include "../io/error.h"
 #include "../io/mpo_fileio.h"
 #include "../io/mpo_mem.h"
+#include "logo.h"
 #include "icon.h"
 #include "video.h"
 #include <SDL3_image/SDL_image.h>
@@ -35,6 +36,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+
+#define VIDEO_SET(flag) \
+    (g_vflags |= (flag))
+
+#define VIDEO_CLEAR(flag) \
+    (g_vflags &= ~(flag))
+
+#define VIDEO_HAS(flag) \
+    ((g_vflags & (flag)) != 0)
+
+#define VIDEO_ASSIGN(flag, value) \
+    ((value) ? VIDEO_SET(flag) : VIDEO_CLEAR(flag))
+
+#define VIDEO_TOGGLE(flag) \
+    (g_vflags ^= (flag))
 
 namespace video {
 
@@ -71,6 +87,7 @@ unsigned int g_probe_width              = g_video_width;
 unsigned int g_probe_height             = g_video_height;
 
 TTF_Font *g_font                       = nullptr;
+TTF_Font *g_mfont                      = nullptr;
 TTF_Font *g_ttfont                     = nullptr;
 TTF_TextEngine *g_font_engine          = nullptr;
 
@@ -124,10 +141,12 @@ uint8_t g_scanline_alpha               = 128;
 uint8_t g_scanline_shunt               = 2;
 uint8_t g_bSubtitleShown               = 0;
 uint8_t g_yuv_flags                    = 0;
+uint8_t g_yuv_down                     = 0;
 
 char g_window_title[TITLE_LENGTH]      = "";
 char *subchar                          = NULL;
 char *srtchar                          = NULL;
+char *subtextchar                      = NULL;
 
 SDL_TextureAccess g_texture_access     = SDL_TEXTUREACCESS_STREAMING;
 
@@ -242,10 +261,12 @@ static void resize_cleanup()
     g_scoreboard_texture = NULL;
 
     TTF_CloseFont(g_font);
+    TTF_CloseFont(g_mfont);
     TTF_CloseFont(g_ttfont);
     TTF_DestroyRendererTextEngine(g_font_engine);
 
     g_font = nullptr;
+    g_mfont = nullptr;
     g_ttfont = nullptr;
     g_font_engine = nullptr;
 
@@ -254,6 +275,7 @@ static void resize_cleanup()
 
     if (g_renderer)
     {
+        destroyLogo();
         SDL_RenderClear(g_renderer);
         SDL_RenderPresent(g_renderer);
         SDL_DestroyRenderer(g_renderer);
@@ -311,6 +333,25 @@ static void load_fonts()
     {
         LOG_ERROR << fmt("Cannot load TTF font: '%s'", (char*)ttfont);
         set_quitflag();
+    }
+
+    if (VIDEO_HAS(LUA_GAME))
+    {
+        if (g_mfont)
+        {
+           TTF_CloseFont(g_mfont);
+           g_mfont = nullptr;
+        }
+
+        g_mfont = TTF_OpenFont(ttfont, g_scaling_rect.w / 50);
+
+        TTF_SetFontStyle(g_mfont, TTF_STYLE_NORMAL);
+
+        if (!g_mfont)
+        {
+            LOG_ERROR << fmt("Cannot create italic font from %s", base);
+            set_quitflag();
+        }
     }
 }
 
@@ -911,7 +952,8 @@ void vid_free_yuv_overlay()
 // returns true if successful, false if failure
 bool deinit_display()
 {
-    SDL_SetWindowMouseGrab(g_window, false);
+    if (g_window)
+        SDL_SetWindowMouseGrab(g_window, false);
 
     SDL_DestroyTexture(g_scoreboard_texture);
 
@@ -931,13 +973,16 @@ bool deinit_display()
 
     g_overlay_surface = NULL;
 
-    TTF_CloseFont(g_font);
-    TTF_CloseFont(g_ttfont);
     TTF_DestroyRendererTextEngine(g_font_engine);
+    g_font_engine = nullptr;
+
+    TTF_CloseFont(g_font);
+    TTF_CloseFont(g_mfont);
+    TTF_CloseFont(g_ttfont);
 
     g_font = nullptr;
+    g_mfont = nullptr;
     g_ttfont = nullptr;
-    g_font_engine = nullptr;
 
     SDL_DestroyTexture(g_bezel_texture);
 
@@ -952,10 +997,19 @@ bool deinit_display()
     g_bezel_texture = NULL;
     g_aux_texture = NULL;
 
-    SDL_DestroyTexture(g_overlay_texture);
-    SDL_DestroyTexture(g_mix_texture.t);
-    SDL_DestroyRenderer(g_renderer);
-    SDL_DestroyWindow(g_window);
+    destroyLogo();
+
+    if (g_overlay_texture)
+        SDL_DestroyTexture(g_overlay_texture);
+
+    if (g_mix_texture.t)
+        SDL_DestroyTexture(g_mix_texture.t);
+
+    if (g_renderer)
+        SDL_DestroyRenderer(g_renderer);
+
+    if (g_window)
+        SDL_DestroyWindow(g_window);
 
     g_mix_texture.t = NULL;
     g_overlay_texture = NULL;
@@ -963,6 +1017,10 @@ bool deinit_display()
     g_window = NULL;
     free(subchar);
     free(srtchar);
+    free(subtextchar);
+    subchar = NULL;
+    srtchar = NULL;
+    subtextchar = NULL;
 
     return (true);
 }
@@ -1248,17 +1306,26 @@ void draw_overlay_leds(unsigned int values[], int num_digits,
     src.w = OVERLAY_LED_WIDTH;
     src.h = OVERLAY_LED_HEIGHT;
 
-    SDL_Rect base = {0, dest.y + 1, dest.w, dest.h};
-    static const Uint32 colorkey = SDL_MapSurfaceRGB(g_other_bmps[B_OVERLAY_LEDS], 0xA, 0xA, 0xA);
+    static const Uint32 outer = SDL_MapSurfaceRGB(g_overlay_surface, 0x4D, 0x0F, 0x00);
+    static const Uint32 block = SDL_MapSurfaceRGB(g_overlay_surface, 0x0A, 0x0A, 0x0A);
+
+    if (!VIDEO_HAS(LEGACY_OVERLAY))
+    {
+        SDL_Rect base = {
+            start_x - 1, y + 1, num_digits *
+            OVERLAY_LED_WIDTH, OVERLAY_LED_HEIGHT
+        };
+
+        SDL_Rect border = {base.x - 1, base.y - 1, base.w + 2, base.h + 2 };
+
+        SDL_FillSurfaceRect(g_overlay_surface, &border, outer);
+        SDL_FillSurfaceRect(g_overlay_surface, &base, block);
+    }
 
     // Draw the digit(s) to the overlay surface
     for (int i = 0; i < num_digits; i++)
     {
         src.x = values[i] * OVERLAY_LED_WIDTH;
-        base.x = dest.x - 1;
-
-        if (!VIDEO_HAS(LEGACY_OVERLAY))
-            SDL_FillSurfaceRect(g_overlay_surface, &base, colorkey);
 
         if (!SDL_BlitSurface(g_other_bmps[B_OVERLAY_LEDS], &src, g_overlay_surface, &dest))
         {
@@ -1266,6 +1333,7 @@ void draw_overlay_leds(unsigned int values[], int num_digits,
             set_quitflag();
             return;
         }
+
         dest.x += OVERLAY_LED_WIDTH;
     }
 
@@ -1465,6 +1533,17 @@ static void set_srt_display(const char *s)
     srtchar = strdup(s);
 }
 
+static void set_subtext_display(const char *s)
+{
+    free(subtextchar);
+    subtextchar = strdup(s);
+}
+
+void scanline_enable(bool value)
+{
+    VIDEO_ASSIGN(SCANLINES, value);
+}
+
 void set_grayscale(bool value)
 {
     if (value) g_yuv_flags |= YUV_FLAG_GRAYSCALE;
@@ -1533,9 +1612,10 @@ void set_yuv_flash()
     g_yuv_display = YUV_FLASH;
 }
 
-void set_yuv_blank(int value)
+void set_yuv_blank(int value, uint8_t count)
 {
     g_yuv_display = value;
+    g_yuv_down = (g_game->is_merlin()) ? 4 : count;
 
     if (value == YUV_BLANK)
         vid_update_yuv_overlay(g_yuv_surface->Yplane, g_yuv_surface->Uplane,
@@ -1882,92 +1962,149 @@ void draw_string(const char *t, int col, int row, SDL_Surface *overlay,
     SDL_DestroySurface(text_surface);
 }
 
-void draw_srt(const char *s, uint8_t func, int pos = -1)
+void draw_srt(const char *s, uint8_t func, int pos, bool menu = false)
 {
-    if (!s) return;
+    TTF_Font *font = menu ? g_mfont : g_font;
+    char *display = menu ? subtextchar : srtchar;
+    const uint8_t subtitle_bit = menu ? (1 << 2) : (1 << 1);
 
-    static int message_timer = 0;
-    static float base_y = 90.0f;
+    struct SubtitleState
+    {
+        int message_timer = 0;
+        float base_y = 90.0f;
+    };
+
+    static SubtitleState standard_state;
+    static SubtitleState subtext_state;
+
+    SubtitleState &state = menu ? subtext_state : standard_state;
+
+    if (!font)
+        return;
 
     const int timeout = 30;
     const int pad = 6;
 
-    int x = (int)(g_scaling_rect.x + g_scaling_rect.w * 0.5f);
-
-    if (pos > 0)
-        base_y = g_scaling_rect.y + g_scaling_rect.h * (pos / 100.0f);
-
-    if (func & 1)
+    if (func & 2)
     {
-        message_timer = 0;
-        set_srt_display(s);
-        g_bSubtitleShown |= (1 << 1);
-    }
-    else if (func & 2 || message_timer > timeout)
-    {
-        g_bSubtitleShown = 0;
+        g_bSubtitleShown &= ~subtitle_bit;
+        state.message_timer = 0;
         return;
     }
 
-    char *copy = SDL_strdup(s);
-    char *saveptr = NULL;
+    if (func & 1)
+    {
+        if (!s)
+        {
+            g_bSubtitleShown &= ~subtitle_bit;
+            state.message_timer = 0;
+            return;
+        }
+
+        state.message_timer = 0;
+
+        if (menu)
+            set_subtext_display(s);
+        else
+            set_srt_display(s);
+
+        g_bSubtitleShown |= subtitle_bit;
+        display = menu ? subtextchar : srtchar;
+    }
+    else if (state.message_timer > timeout)
+    {
+        g_bSubtitleShown &= ~subtitle_bit;
+        return;
+    }
+
+    if (!display || !(g_bSubtitleShown & subtitle_bit))
+        return;
+
+    if (menu) printLogo(g_renderer);
+
+    // Use the exact centre of the scaling rectangle.
+    const float center_x = g_scaling_rect.x + (g_scaling_rect.w * 0.5f);
+
+    if (pos > 0)
+        state.base_y = g_scaling_rect.y + g_scaling_rect.h * (pos / 100.0f);
+
+    char *copy = SDL_strdup(display);
+    if (!copy)
+        return;
+
+    const int line_skip = TTF_GetFontLineSkip(font);
 
     int max_w = 0;
     int line_count = 0;
 
+    // Measure every line using the font that will render it.
+    char *saveptr = NULL;
+
     for (char *line = strtok_r(copy, "\n", &saveptr);
          line;
          line = strtok_r(NULL, "\n", &saveptr))
     {
-        int w = 0, h = 0;
-        TTF_GetStringSize(g_font, line, 0, &w, &h);
+        int w = 0;
+        int h = 0;
+
+        if (!TTF_GetStringSize(font, line, 0, &w, &h))
+            continue;
 
         if (w > max_w)
             max_w = w;
 
-        line_count++;
+        ++line_count;
     }
-
-    int line_skip = TTF_GetFontLineSkip(g_font);
-    int total_h = line_count * line_skip;
 
     SDL_free(copy);
 
-    SDL_FRect bg;
-    bg.x = x - (max_w / 2.0f) - (pad * 3.0f);
-    bg.y = base_y - (pad / 2.0f);
-    bg.w = max_w + (pad * 6.0f);
-    bg.h = total_h + pad;
+    if (line_count == 0)
+        return;
 
-    SDL_SetRenderDrawColor(g_renderer, 0x14, 0x14, 0x14, 0xff);
+    const float bg_padding_x = pad * 3.0f;
+    const float bg_padding_y = pad * 0.5f;
+
+    SDL_FRect bg;
+    bg.x = center_x - (max_w * 0.5f) - bg_padding_x;
+    bg.y = state.base_y - bg_padding_y;
+    bg.w = max_w + (bg_padding_x * 2.0f);
+    bg.h = (line_count * line_skip) + pad;
+
     SDL_RenderFillRect(g_renderer, &bg);
 
-    copy = SDL_strdup(s);
-    saveptr = NULL;
+    copy = SDL_strdup(display);
+    if (!copy)
+        return;
 
-    float y = base_y;
+    saveptr = NULL;
+    float y = state.base_y;
 
     for (char *line = strtok_r(copy, "\n", &saveptr);
          line;
          line = strtok_r(NULL, "\n", &saveptr))
     {
-        TTF_Text *text = TTF_CreateText(g_font_engine, g_font, line, 0);
+        int w = 0;
+        int h = 0;
 
-        int w = 0, h = 0;
-        TTF_GetStringSize(g_font, line, 0, &w, &h);
+        if (TTF_GetStringSize(font, line, 0, &w, &h))
+        {
+            TTF_Text *text = TTF_CreateText(g_font_engine, font, line, 0);
 
-        float lx = x - w / 2.0f;
+            if (text)
+            {
+                const int lx = (int)(center_x - (w * 0.5f));
 
-        TTF_DrawRendererText(text, (int)lx, (int)y);
-
-        TTF_DestroyText(text);
+                TTF_DrawRendererText(text, (int)lx, (int)y);
+                TTF_DestroyText(text);
+            }
+        }
 
         y += line_skip;
     }
 
     SDL_free(copy);
+    ++state.message_timer;
 
-    message_timer++;
 }
 
 void draw_subtitle(const char *s, uint8_t func, bool center = false)
@@ -1990,7 +2127,7 @@ void draw_subtitle(const char *s, uint8_t func, bool center = false)
     }
     else if (m_message_timer > timeout)
     {
-        g_bSubtitleShown = 0;
+        g_bSubtitleShown &= ~(1 << 0);
         return;
     }
 
@@ -2016,8 +2153,20 @@ void draw_subtitle(const char *s, uint8_t func, bool center = false)
     m_message_timer++;
 }
 
+void ensure_fullscreen_state(bool state)
+{
+    SDL_SyncWindow(g_window);
+
+    SDL_WindowFlags status = SDL_GetWindowFlags(g_window);
+    bool fullscreen = (status & SDL_WINDOW_FULLSCREEN) != 0;
+
+    if (fullscreen != state)
+        vid_toggle_fullscreen();
+}
+
 void vid_toggle_fullscreen()
 {
+    destroyLogo();
     VIDEO_CLEAR(BEZEL_TOGGLE);
 
     SDL_SyncWindow(g_window);
@@ -2157,6 +2306,7 @@ void vid_setup_yuv_overlay (int width, int height)
 
     if (g_yuv_frect[0])
     {
+        delete g_yuv_frect[1];
         g_yuv_frect[0]->w = (float)(width * g_yuv_scale[YUV_H]);
         g_yuv_frect[0]->h = (float)(height * g_yuv_scale[YUV_V]);
         g_yuv_frect[0]->x = (float)((width / 2) - (g_yuv_frect[0]->w / 2));
@@ -2291,7 +2441,9 @@ int vid_update_yuv_overlay(uint8_t *Yplane, uint8_t *Uplane, uint8_t *Vplane,
         break;
     case YUV_SHUTTER:
         vid_blank_yuv_surface();
-        g_yuv_display = YUV_VISIBLE;
+        if (g_yuv_down == 0)
+            g_yuv_display = YUV_VISIBLE;
+        g_yuv_down--;
         break;
     case YUV_FLASH:
         vid_flash_yuv_surface();
@@ -2745,12 +2897,15 @@ void vid_blit()
     else
         SDL_RenderTexture(g_renderer, g_mix_texture.t, &fScaleRect,  &fScaleRect);
 
-    // If there's a subtitle overlay
-    if (g_bSubtitleShown)
+    if (g_bSubtitleShown & (1 << 0))
+        draw_subtitle(subchar, 0);
+
+    if (g_bSubtitleShown & (1 << 1))
     {
-        if (g_bSubtitleShown & (1 << 0 ))
-            draw_subtitle(subchar, 0);
-        else draw_srt(srtchar, 0);
+        draw_srt(srtchar, 0, -1);
+
+        if (g_bSubtitleShown & (1 << 2))
+            draw_srt(subtextchar, 0, -1, true);
     }
 
     if (VIDEO_HAS(BEZEL_TOGGLE)) vid_render_bezels();

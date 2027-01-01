@@ -30,8 +30,8 @@
 #include <dlfcn.h>
 #include <sys/select.h>
 
-/* 16 is good enough for now. */
-#define MAX_MICE 16
+/* 8 is good enough for now. */
+#define MAX_MICE 8
 #define MAX_AXIS 16
 typedef struct
 {

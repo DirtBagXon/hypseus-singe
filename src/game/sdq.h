@@ -20,40 +20,40 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
-// superd.h
+// sdq.h
 // by Mark Broadhead
 
-#ifndef SUPERD_H
-#define SUPERD_H
+#ifndef SDQ_H
+#define SDQ_H
 
 #include "game.h"
 
-#define SUPERD_CPU_HZ 5000000             // speed of cpu
-#define SUPERD_IRQ_PERIOD (1000.0 / 60.0) // # of milliseconds per frame
+#define SDQ_CPU_HZ 5000000             // speed of cpu
+#define SDQ_IRQ_PERIOD (1000.0 / 60.0) // # of milliseconds per frame
 // based on the strobe signal from the ldv-1000
 
-#define SUPERD_OVERLAY_W 256 // width of overlay
-#define SUPERD_OVERLAY_H 256 // height of overlay
-#define SUPERD_COLOR_COUNT 32
+#define SDQ_OVERLAY_W 256 // width of overlay
+#define SDQ_OVERLAY_H 256 // height of overlay
+#define SDQ_COLOR_COUNT 32
 
 enum { S_SD_COIN, S_SD_SUCCEED, S_SD_FAIL, S_SDA_SUCCESS_LO, S_SDA_SUCCESS_HI };
 
-class superd : public game
+class sdq : public game
 {
   public:
-    superd();
-    bool init();
-    void do_irq(unsigned int);
-    void cpu_mem_write(Uint16, Uint8);
-    Uint8 port_read(Uint16);
-    void port_write(Uint16, Uint8);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void OnVblank();
-    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled);
-    bool set_bank(unsigned char, unsigned char);
-    void repaint();
-    void palette_calculate();
+    sdq();
+    bool init() override;
+    void do_irq(unsigned int) override;
+    void cpu_mem_write(Uint16, Uint8) override;
+    Uint8 port_read(Uint16) override;
+    void port_write(Uint16, Uint8) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void OnVblank() override;
+    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void repaint() override;
+    void palette_calculate() override;
 
   protected:
     Uint8 m_soundchip_id;
@@ -61,20 +61,20 @@ class superd : public game
     Uint8 ldp_input_latch;   // holds data that was retrieved from the LDV1000
     Uint8 character[0x2000]; // character ram
     Uint8 color_prom[0x20];
-    Uint8 banks[4]; // superdon's banks
+    Uint8 banks[4]; // sdqon's banks
                     // bank 1 is joystick
                     // bank 2 is buttons
                     // bank 3 is dip switch 1
                     // bank 4 is dip switch 2
 };
 
-class sdqshort : public superd
+class sdqshort : public sdq
 {
   public:
     sdqshort();
 };
 
-class sdqshortalt : public superd
+class sdqshortalt : public sdq
 {
   public:
     sdqshortalt();

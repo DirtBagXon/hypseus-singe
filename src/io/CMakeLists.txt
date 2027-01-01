@@ -76,8 +76,17 @@ endif()
 
 set_source_files_properties( zippp.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations )
 
+set(_force_date_rebuild "${CMAKE_CURRENT_BINARY_DIR}/force_date_rebuild")
+add_custom_target(force_date_rebuild
+    COMMAND ${CMAKE_COMMAND} -E touch "${_force_date_rebuild}"
+)
+set_source_files_properties(network.cpp PROPERTIES
+    OBJECT_DEPENDS "${_force_date_rebuild}"
+)
+
 add_library( io ${LIB_SOURCES} ${LIB_HEADERS} )
-target_link_libraries( io PRIVATE ldp-out game plog manymouse ${ZLIB_LIBRARIES} ${LIBZIP_LIBRARY} sdl3_deps )
+add_dependencies( io force_date_rebuild )
+target_link_libraries( io PRIVATE ldp-out game plog manymouse ZLIB::ZLIB ${LIBZIP_LIBRARY} sdl3_deps )
 if(APPLE)
     target_link_libraries(io PRIVATE "-framework CoreFoundation" "-framework IOKit")
 endif()

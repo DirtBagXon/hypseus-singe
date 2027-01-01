@@ -37,17 +37,17 @@ class esh : public game
 {
   public:
     esh();
-    void do_nmi();                                // does an NMI tick
-    void do_irq(unsigned int);                    // does an IRQ tick
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    Uint8 port_read(Uint16 port);
-    void port_write(Uint16 port, Uint8 value);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void palette_calculate();
-    void repaint(); // function to repaint video
-    void patch_roms();
-    void set_version(int);
+    void do_nmi() override;                      // does an NMI tick
+    void do_irq(unsigned int) override;          // does an IRQ tick
+    void cpu_mem_write(Uint16, Uint8) override;  // memory write routine
+    Uint8 port_read(Uint16 port) override;
+    void port_write(Uint16 port, Uint8 value) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
+    void patch_roms() override;
+    void set_version(int) override;
 
   protected:
     Uint8 character[0x8000];

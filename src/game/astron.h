@@ -71,17 +71,17 @@ class astron : public game
 {
   public:
     astron();
-    void do_irq(unsigned int);                    // does an IRQ tick
-    void do_nmi();                                // does an NMI tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    Uint8 port_read(Uint16 port);                 // read from port
-    void port_write(Uint16 port, Uint8 value);    // write to a port
-    virtual void input_enable(Uint8, Sint8);
-    virtual void input_disable(Uint8, Sint8);
-    void repaint(); // function to repaint video
-    void palette_calculate();
-    bool set_bank(Uint8, Uint8);
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    void do_nmi() override;                       // does an NMI tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    Uint8 port_read(Uint16 port) override;        // read from port
+    void port_write(Uint16, Uint8) override;      // write to a port
+    virtual void input_enable(Uint8, Sint8) override;
+    virtual void input_disable(Uint8, Sint8) override;
+    void repaint() override; // function to repaint video
+    void palette_calculate() override;
+    bool set_bank(Uint8, Uint8) override;
     virtual void write_ldp(Uint8, Uint16);
     virtual Uint8 read_ldp(Uint16);
 
@@ -116,9 +116,9 @@ class astronh : public astron
   public:
     astronh();
     void astronh_nmi(); // clocks the 8251
-    void do_nmi();      // does an NMI tick
-    void write_ldp(Uint8, Uint16);
-    Uint8 read_ldp(Uint16);
+    void do_nmi() override;      // does an NMI tick
+    void write_ldp(Uint8, Uint16) override;
+    Uint8 read_ldp(Uint16) override;
 
   private:
     void write_8251_data(Uint8);
@@ -154,10 +154,10 @@ class cobraab : public astronh
 {
   public:
     cobraab();
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void patch_roms();
-    void repaint();
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void patch_roms() override;
+    void repaint() override;
 };
 
 #endif

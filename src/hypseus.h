@@ -33,7 +33,6 @@
 //  a header file.
 const char *get_hypseus_version();
 
-unsigned char get_filename(char *s, unsigned char n);
 void set_quitflag();
 unsigned char get_quitflag();
 bool change_dir(const char *pszNewDir);
@@ -50,7 +49,7 @@ void set_scoreboard_usb_rts(bool value);
 unsigned char get_scoreboard();
 void set_scoreboard_port(unsigned int value);
 unsigned int get_scoreboard_port();
-void reset_logfile(int argc, char **argv);
+void reset_logfile();
 
 void set_idleexit(unsigned int value); // added by JFA for -idleexit
 unsigned int get_idleexit(); // added by JFA for -idleexit

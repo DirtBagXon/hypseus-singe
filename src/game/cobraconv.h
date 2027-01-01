@@ -35,17 +35,17 @@ class cobraconv : public game
 {
   public:
     cobraconv();
-    void do_nmi();                                // does an NMI tick
-    void do_irq(unsigned int);                    // does an IRQ tick
-    Uint8 cpu_mem_read(Uint16 addr);              // memory read routine
-    void cpu_mem_write(Uint16 addr, Uint8 value); // memory write routine
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    void OnVblank();
-    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled);
-    void palette_calculate();
-    void repaint(); // function to repaint video
-    bool set_bank(unsigned char, unsigned char);
+    void do_nmi() override;                       // does an NMI tick
+    void do_irq(unsigned int) override;           // does an IRQ tick
+    Uint8 cpu_mem_read(Uint16 addr) override;     // memory read routine
+    void cpu_mem_write(Uint16, Uint8) override;   // memory write routine
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    void OnVblank() override;
+    void OnLDV1000LineChange(bool bIsStatus, bool bIsEnabled) override;
+    void palette_calculate() override;
+    void repaint() override; // function to repaint video
+    bool set_bank(unsigned char, unsigned char) override;
 
   protected:
     Uint8 m_sounddata_latch;

@@ -75,19 +75,19 @@ class lair2 : public game
 {
   public:
     lair2();
-    bool init();
-    void do_irq(unsigned int);
-    void cpu_mem_write(Uint32 addr, Uint8 value);
-    Uint8 port_read(Uint16);
-    void port_write(Uint16, Uint8);
-    void input_enable(Uint8, Sint8);
-    void input_disable(Uint8, Sint8);
-    bool set_bank(unsigned char, unsigned char);
-    void set_version(int);
-    bool handle_cmdline_arg(const char *arg);
-    void patch_roms();
+    bool init() override;
+    void do_irq(unsigned int) override;
+    void cpu_mem_write(Uint32 addr, Uint8 value) override;
+    Uint8 port_read(Uint16) override;
+    void port_write(Uint16, Uint8) override;
+    void input_enable(Uint8, Sint8) override;
+    void input_disable(Uint8, Sint8) override;
+    bool set_bank(unsigned char, unsigned char) override;
+    void set_version(int) override;
+    bool handle_cmdline_arg(const char *arg) override;
+    void patch_roms() override;
     void ldp_fill_buf(); // gets our ldp info and fills DL2 buffer
-    void repaint();
+    void repaint() override;
     void EEPROM_9536_write(Uint8 value);
 
   protected:
@@ -124,7 +124,7 @@ class ace91 : public lair2
 {
   public:
     ace91();
-    void set_version(int);
+    void set_version(int) override;
 };
 
 #endif

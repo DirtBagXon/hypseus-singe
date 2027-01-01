@@ -6,6 +6,7 @@ set( LIB_SOURCES
     cliff.cpp
     cobraconv.cpp
     esh.cpp
+    firefox.cpp
     game.cpp
     gpworld.cpp
     interstellar.cpp
@@ -13,7 +14,8 @@ set( LIB_SOURCES
     lair2.cpp
     laireuro.cpp
     mach3.cpp
-    superd.cpp
+    merlin.cpp
+    sdq.cpp
     thayers.cpp
 )
 
@@ -25,6 +27,7 @@ set( LIB_HEADERS
     cliff.h
     cobraconv.h
     esh.h
+    firefox.h
     game.h
     gpworld.h
     interstellar.h
@@ -33,7 +36,9 @@ set( LIB_HEADERS
     lair.h
     lair_util.h
     mach3.h
-    superd.h
+    merlin.h
+    merlin_delay.h
+    sdq.h
     thayers.h
 )
 
@@ -42,7 +47,6 @@ if( DEFUNC )
     benchmark.cpp
     cputest.cpp
     ffr.cpp
-    firefox.cpp
     lgp.cpp
     multicputest.cpp
     releasetest.cpp
@@ -56,7 +60,6 @@ if( DEFUNC )
     benchmark.h
     cputest.h
     ffr.h
-    firefox.h
     lgp.h
     multicputest.h
     releasetest.h

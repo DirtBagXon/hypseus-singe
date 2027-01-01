@@ -48,6 +48,7 @@
 #include "../video/palette.h"
 #include "../sound/sound.h"
 #include "../sound/samples.h"
+#include "../scoreboard/usb_aux.h"
 #include "../cpu/cpu.h"
 #include "../cpu/generic_z80.h"
 
@@ -83,7 +84,7 @@ gpworld::gpworld()
     ldp_output_latch    = 0xff;
     nmie                = false;
     m_align             = false;
-    m_shifter           = true;
+    m_shifter           = SHIFTER_OVERLAY;
 
     m_num_sounds = 10;
     // With the lack of any hardware reference....
@@ -126,6 +127,32 @@ gpworld::gpworld()
          {NULL}};
 
     m_rom_list = gpworld_roms;
+}
+
+bool gpworld::init()
+{
+    if (m_shifter == SHIFTER_USB && !usb_aux::Init())
+    {
+        LOGW << "GPWorld: USB aux output unavailable; continuing without external shift indicator";
+        m_shifter = SHIFTER_NONE;
+    }
+
+    cpu::init();
+
+    return true;
+}
+
+void gpworld::shutdown()
+{
+    if (m_shifter == SHIFTER_USB)
+        usb_aux::Shutdown();
+
+    game::shutdown();
+}
+
+void gpworld::align()
+{
+    m_cpumem[0xe02e] = 0x00;
 }
 
 // does anything special needed to send an IRQ
@@ -624,7 +651,23 @@ void gpworld::repaint()
     }
 
     // draw state of the shifter
-    if (m_shifter) draw_shift(banks[2] ? "DLO" : "UHI");
+    switch (m_shifter) {
+    case SHIFTER_OVERLAY:
+        draw_shift(banks[2] ? "DLO" : "UHI");
+        break;
+    case SHIFTER_USB:
+    {
+        static uint8_t state = banks[2];
+        if (state != banks[2])
+        {
+            usb_aux::SendEvent(GPWORLD_SHIFT_STATE, banks[2] ? 0 : 1);
+            state = banks[2];
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 // this gets called when the user presses a key or moves the joystick
@@ -848,10 +891,6 @@ void gpworld::draw_sprite(int spr_number)
 void gpworld::set_preset(int preset)
 {
     if (preset == 1) m_align = true;
-    if (preset == 2) m_shifter = false;
-}
-
-void gpworld::align()
-{
-    m_cpumem[0xe02e] = 0x00;
+    if (preset == 2) m_shifter = SHIFTER_NONE;
+    if (preset == 3) m_shifter = SHIFTER_USB;
 }

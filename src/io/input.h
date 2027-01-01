@@ -85,6 +85,25 @@ typedef struct
     Uint32 buttons;
 } Mouse;
 
+enum InputState : uint16_t
+{
+    INPUT_VALID         = 1u << 0,
+    INPUT_JOYSTICK      = 1u << 1,
+    INPUT_GAMEPAD       = 1u << 2,
+    INPUT_HAPTIC        = 1u << 3,
+    INPUT_HOTKEY        = 1u << 4,
+    INPUT_FOLDERCONFIG  = 1u << 5,
+    INPUT_USERELATIVE   = 1u << 6,
+    INPUT_INVERTHAT     = 1u << 7,
+    INPUT_OPENHAT       = 1u << 8,
+    INPUT_ALTFILE       = 1u << 9,
+    INPUT_AXISMODE      = 1u << 10,
+    INPUT_GAMELEVEL     = 1u << 11,
+    INPUT_INDEXRESET    = 1u << 12,
+};
+
+static constexpr const char* DEFAULTCONF = "hypinput.ini";
+static constexpr const char* GAMEPADCONF = "hypinput_gamepad.ini";
 
 int SDL_input_init();
 void SDL_input_shutdown();
@@ -104,13 +123,17 @@ void reset_idle(void); // added by JFA
 void set_use_joystick(bool val);
 void set_invert_hat(bool val);
 void set_relative_init();
+void set_folder_config();
 void set_open_hat(bool val);
 void set_inputini_file(const char *inputFile);
 void set_mouse_raw(bool);
+void set_axis_mode(bool);
 void set_use_gamepad(bool);
 void set_trigger_threshold(double);
+void set_axis_sensitivity(int);
 void set_gamepad_order(int *c, int);
 void do_gamepad_rumble(Uint8, Uint8, Uint8);
+void notify_gamelevel_args();
 void net_server_send(bool);
 void disable_haptics();
 void set_haptic(Uint8);
